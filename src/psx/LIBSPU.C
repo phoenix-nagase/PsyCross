@@ -98,6 +98,11 @@ void SpuInit(void)
 	PsyX_SPUAL_InitSound();
 }
 
+void SpuStart(void)
+{
+	// the SDK's opens the SPU's DMA event; SpuInit has done all there is to do here
+}
+
 void SpuQuit(void)
 {
 	PsyX_SPUAL_ShutdownSound();
