@@ -376,6 +376,41 @@ MATRIX* MulRotMatrix(MATRIX* m0)
 	return m0;
 }
 
+MATRIX* SetMulMatrix(MATRIX* m0, MATRIX* m1)
+{
+	// rotation matrix = m0 * m1
+	MATRIX tmp;
+	MulMatrix0(m0, m1, &tmp);
+	gte_SetRotMatrix(&tmp);
+
+	return m0;
+}
+
+MATRIX* SetMulRotMatrix(MATRIX* m0)
+{
+	// rotation matrix = rotation matrix * m0
+	MATRIX rot, tmp;
+	gte_ReadRotMatrix(&rot);
+	MulMatrix0(&rot, m0, &tmp);
+	gte_SetRotMatrix(&tmp);
+
+	return m0;
+}
+
+MATRIX* TransposeMatrix(MATRIX* m0, MATRIX* m1)
+{
+	// the 3x3 part only; m1 may be m0
+	MATRIX tmp = *m0;
+
+	for (int i = 0; i < 3; i++)
+	{
+		for (int j = 0; j < 3; j++)
+			m1->m[i][j] = tmp.m[j][i];
+	}
+
+	return m1;
+}
+
 void SetBackColor(int rbk, int gbk, int bbk)
 {
 	gte_SetBackColor(rbk,gbk,bbk);
