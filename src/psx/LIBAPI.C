@@ -342,6 +342,11 @@ void DisablePAD()
 	PSYX_UNIMPLEMENTED();
 }
 
+void InitHeap(unsigned long* head, unsigned long size)
+{
+	// the BIOS's malloc heap; the host's malloc needs none
+}
+
 void FlushCache()
 {
 	PSYX_UNIMPLEMENTED();

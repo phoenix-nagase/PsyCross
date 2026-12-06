@@ -58,6 +58,7 @@ extern void EnablePAD();
 extern void DisablePAD();
 extern void SendPAD(char *, int, char *, int);
 
+extern void InitHeap(unsigned long *, unsigned long);
 extern void FlushCache();
 extern void ReturnFromException();
 /*
