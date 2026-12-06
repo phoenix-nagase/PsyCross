@@ -1055,3 +1055,200 @@ CdlCB CdSyncCallback(CdlCB func)
 	PSYX_UNIMPLEMENTED();
 	return 0;
 }
+
+//--------------------------------------------------------------------------------
+// Streaming (CdRead2 and the St* functions) as a pull: StGetNext reads the next
+// frame's sectors from the image when it is called, where the console's drive
+// fills the ring from an interrupt as the sectors pass. Each sector of a frame
+// starts with a 32-byte StHEADER; in the ring a frame is that header (of its
+// first sector) followed by the data of all its sectors (2016 bytes each) in
+// one piece. Frames are handed out one after another and freed in that order.
+// Audio sectors interleaved with the frames (XA) are passed over.
+
+#define ST_HEADER_BYTES		(HEADER_SIZE * 4)
+#define ST_DATA_BYTES		(CD_SECTOR_SIZE - ST_HEADER_BYTES)
+#define ST_SUBMODE_AUDIO	0x04
+
+static u_char*	g_stRing = NULL;
+static u_int	g_stRingBytes = 0;
+static u_int	g_stStartFrame = 0;
+static u_int	g_stEndFrame = 0xFFFFFFFF;
+static void		(*g_stFrameCb)() = NULL;
+static void		(*g_stEndCb)() = NULL;
+static int		g_stSector = -1;	// the next sector to read; -1 when not streaming
+static u_int	g_stWrite = 0;		// where the next frame goes in the ring
+static int		g_stHeld = 0;		// frames handed out and not freed yet
+
+// reads one sector's 2048 bytes of data; 0 past the end of the image
+static int St_ReadSector(int sector, u_char* data, int* submode)
+{
+	if (sector < 0 || sector >= g_cdNumFrames)
+		return 0;
+
+	vfseek(&g_imageFile, sector * g_cdSectorSize, SEEK_SET);
+
+	if (g_cdSectorSize == CD_SECTOR_SIZE)
+	{
+		// a 2048-byte image keeps no sub-header: every sector is data
+		vfread(data, CD_SECTOR_SIZE, 1, &g_imageFile);
+		*submode = 0;
+		return 1;
+	}
+
+	Sector s;
+	vfread(&s, sizeof(Sector), 1, &g_imageFile);
+	memcpy(data, s.data, CD_SECTOR_SIZE);
+	*submode = s.subHead[2];
+
+	return 1;
+}
+
+static void St_Reset()
+{
+	g_stWrite = 0;
+	g_stHeld = 0;
+}
+
+void StSetRing(u_int* ring_addr, u_int ring_size)
+{
+	g_stRing = (u_char*)ring_addr;
+	g_stRingBytes = ring_size * SECTOR_SIZE * 4;
+	St_Reset();
+}
+
+void StClearRing(void)
+{
+	St_Reset();
+}
+
+void StUnSetRing(void)
+{
+	g_stRing = NULL;
+	g_stRingBytes = 0;
+	g_stSector = -1;
+	St_Reset();
+}
+
+void StSetStream(u_int mode, u_int start_frame, u_int end_frame, void (*func1)(), void (*func2)())
+{
+	// mode (16- or 24-bit decoding) is for the MDEC, not for reading
+	g_stStartFrame = start_frame;
+	g_stEndFrame = end_frame;
+	g_stFrameCb = func1;
+	g_stEndCb = func2;
+	St_Reset();
+}
+
+int CdRead2(int mode)
+{
+	if (!PsyX_CD_CheckImageAvailable())
+		return 0;
+
+	// from where CdlSetloc put the head
+	g_stSector = vftell(&g_imageFile) / g_cdSectorSize;
+	St_Reset();
+
+	return 1;
+}
+
+void StCdInterrupt(void)
+{
+	// the drive's sectors are read by StGetNext; nothing comes in between
+}
+
+u_int StGetNext(u_int** addr, u_int** header)
+{
+	u_char data[CD_SECTOR_SIZE];
+	StHEADER* hdr = (StHEADER*)data;
+	int submode;
+
+	if (!g_stRing || g_stSector < 0 || !PsyX_CD_CheckImageAvailable())
+		return 1;
+
+	for (;;)
+	{
+		// the first sector of a frame
+		int first = g_stSector;
+
+		if (!St_ReadSector(g_stSector++, data, &submode))
+		{
+			g_stSector = -1;
+			return 1;
+		}
+
+		if ((submode & ST_SUBMODE_AUDIO) || hdr->secCount != 0 || hdr->nSectors == 0)
+			continue;
+
+		if (hdr->frameCount < g_stStartFrame)
+			continue;
+
+		u_int need = (ST_HEADER_BYTES + hdr->nSectors * ST_DATA_BYTES + 3) & ~3u;
+
+		if (need > g_stRingBytes)
+			continue;	// can never fit
+
+		u_int start = g_stHeld ? g_stWrite : 0;
+
+		if (start + need > g_stRingBytes)
+		{
+			// no room until the frames handed out are freed
+			g_stSector = first;
+			return 1;
+		}
+
+		u_char* frame = g_stRing + start;
+		u_int frameCount = hdr->frameCount;
+		int nSectors = hdr->nSectors;
+		int k = 1;
+
+		memcpy(frame, data, ST_HEADER_BYTES);
+		memcpy(frame + ST_HEADER_BYTES, data + ST_HEADER_BYTES, ST_DATA_BYTES);
+
+		// the rest of its sectors
+		while (k < nSectors)
+		{
+			if (!St_ReadSector(g_stSector++, data, &submode))
+			{
+				g_stSector = -1;
+				return 1;
+			}
+
+			if (submode & ST_SUBMODE_AUDIO)
+				continue;
+
+			if (hdr->secCount != k || hdr->frameCount != frameCount)
+				break;	// a sector is missing: look for the next frame from here
+
+			memcpy(frame + ST_HEADER_BYTES + k * ST_DATA_BYTES, data + ST_HEADER_BYTES, ST_DATA_BYTES);
+			k++;
+		}
+
+		if (k < nSectors)
+		{
+			g_stSector--;
+			continue;
+		}
+
+		g_stWrite = start + need;
+		g_stHeld++;
+
+		*header = (u_int*)frame;
+		*addr = (u_int*)(frame + ST_HEADER_BYTES);
+
+		if (g_stFrameCb)
+			g_stFrameCb();
+
+		if (frameCount == g_stEndFrame && g_stEndCb)
+			g_stEndCb();
+
+		return 0;
+	}
+}
+
+u_int StFreeRing(u_int* base)
+{
+	if (g_stHeld > 0 && --g_stHeld == 0)
+		g_stWrite = 0;
+
+	return 0;
+}
