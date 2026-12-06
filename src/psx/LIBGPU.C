@@ -886,6 +886,49 @@ void SetPsyXDebugMarker(DR_PSYX_DBGMARKER* p, const char* str)
 	p->text = str;
 }
 
+// TIM images (ID 0x10, version 0): a word of flags (pixel mode, bit 3 a CLUT), then
+// the CLUT block if there is one and the pixel block. Each block starts with its
+// length in bytes (header included), its rectangle in VRAM, then the data.
+static u_int* _tim_next = NULL;			// the TIM ReadTIM reads next (OpenTIM)
+
+int OpenTIM(u_long* addr)
+{
+	_tim_next = (u_int*)addr;
+	return 0;
+}
+
+TIM_IMAGE* ReadTIM(TIM_IMAGE* timimg)
+{
+	u_int* p = _tim_next;
+
+	if (!p || (p[0] & 0xFFFF) != 0x0010)
+		return (TIM_IMAGE*)-1;
+
+	timimg->mode = p[1];
+	p += 2;
+
+	if (timimg->mode & 0x8)
+	{
+		timimg->crect = (RECT16*)&p[1];
+		timimg->caddr = &p[3];
+		p += p[0] / 4;
+	}
+	else
+	{
+		timimg->crect = NULL;
+		timimg->caddr = NULL;
+	}
+
+	timimg->prect = (RECT16*)&p[1];
+	timimg->paddr = &p[3];
+	p += p[0] / 4;
+
+	// several TIMs one after another are read in turn
+	_tim_next = p;
+
+	return timimg;
+}
+
 u_long* BreakDraw(void)
 {
 	PSYX_UNIMPLEMENTED();
