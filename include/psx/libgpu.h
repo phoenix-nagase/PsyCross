@@ -281,6 +281,11 @@ extern	int (*GPU_printf)(const char *fmt, ...);
 		((p)->code[0] = 0xe6000000|(pbw?0x01:0)),	\
 		((p)->code[1] = 0)
 
+#define setPriority(p, pbc, pbw) 			\
+		setlen(p, 2),					\
+		((p)->code[0] = 0xe6000000|((pbc)?0x02:0)|((pbw)?0x01:0)), \
+		((p)->code[1] = 0)
+
 #define setDrawMode(p, dfe, dtd, tpage, tw) 		\
 		setlen(p, 2),					\
 		((p)->code[0] = _get_mode(dfe, dtd, tpage)),	\
@@ -693,6 +698,13 @@ typedef struct {
 
 static_assert(sizeof(DR_STP) / 4 - P_LEN == 2, "DR_STP size must be 2 longs");
 
+typedef struct {
+	DECLARE_P_ADDR
+	u_int  code[2];
+} DR_PRIO;                              /* Drawing priority (mask bit) */
+
+static_assert(sizeof(DR_PRIO) / 4 - P_LEN == 2, "DR_PRIO size must be 2 longs");
+
 /* 
 * PSY-X commands
 */
@@ -873,6 +885,7 @@ extern void SetDrawTPage(DR_TPAGE *p, int dfe, int dtd, int tpage);
 extern void SetDrawMove(DR_MOVE *p, RECT16 *RECT16, int x, int y);
 extern void SetDrawOffset(DR_OFFSET *p, u_short *ofs);
 extern void SetDrawStp(DR_STP *p, int pbw);
+extern void SetPriority(DR_PRIO *p, int pbc, int pbw);
 extern void SetDumpFnt(int id);
 extern void SetLineF2(LINE_F2 *p);
 extern void SetLineF3(LINE_F3 *p);

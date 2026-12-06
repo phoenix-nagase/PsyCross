@@ -817,6 +817,11 @@ void SetDrawStp(DR_STP* p, int pbw)
 	setDrawStp(p, pbw);
 }
 
+void SetPriority(DR_PRIO* p, int pbc, int pbw)
+{
+	setPriority(p, pbc, pbw);
+}
+
 void SetLineF2(LINE_F2* p)
 {
 	setLineF2(p);
