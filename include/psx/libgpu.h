@@ -326,6 +326,13 @@ typedef struct _RECT16 {
 	short w, h;		/* width and height */
 } RECT16;
 
+/* RECT is the SDK's name for RECT16. Windows has a RECT of its own
+ * (<windef.h>), so the name is given to C code only, and not after that
+ * header; define PSX_NO_RECT to leave it out. */
+#if !defined(__cplusplus) && !defined(_WINDEF_) && !defined(PSX_NO_RECT)
+typedef RECT16 RECT;
+#endif
+
 // Psy-X custom struct to handle polygons
 
 #if USE_EXTENDED_PRIM_POINTERS
