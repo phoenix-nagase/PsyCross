@@ -799,6 +799,30 @@ int CdDiskReady(int mode)
 	return CdlComplete;
 }
 
+void CdFlush(void)
+{
+	// the SDK's clears the drive's pending interrupts; commands here complete at once
+}
+
+int CdReady(int mode, u_char* result)
+{
+	// the sectors of a CdlReadS reach the CdReadyCallback as they are read, so none
+	// waits here: give the drive's status, and data ready only to a caller that waits
+	if (result)
+		result[0] = CdlStatStandby | (g_cdReadDoneFlag ? 0 : CdlStatRead);
+
+	return mode == 0 ? CdlDataReady : CdlNoIntr;
+}
+
+CdlATV g_cdMixVolume = { 0x80, 0x00, 0x80, 0x00 };
+
+int CdMix(CdlATV* vol)
+{
+	// kept for when CD audio plays; nothing mixes it yet
+	g_cdMixVolume = *vol;
+	return 1;
+}
+
 //--------------------------------------------------------------------------------
 
 CdlDataCB g_dataCallback = NULL;
