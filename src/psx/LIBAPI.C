@@ -2,6 +2,8 @@
 
 #include <stdio.h>
 #include "../PsyX_main.h"
+#include "../pad/PsyX_pad.h"
+#include "psx/libpad.h"
 
 long sp = 0;
 
@@ -304,21 +306,30 @@ int LoadExec(char * unk00, unsigned int unk01, unsigned int unk02)
 	return 0;
 }
 
-int InitPAD(char * unk00, int unk01, char* unk02, int unk03)
+// The BIOS's pad buffers have the layout of libpad's direct ones (status, id,
+// buttons, analog), so they are filled as those are.
+int InitPAD(char * bufA, int lenA, char* bufB, int lenB)
 {
-	PSYX_UNIMPLEMENTED();
-	return 0;
+	PsyX_Pad_InitPad(0, lenA >= (int)sizeof(struct PADRAW) ? (u_char*)bufA : NULL);
+	PsyX_Pad_InitPad(1, lenB >= (int)sizeof(struct PADRAW) ? (u_char*)bufB : NULL);
+	return 1;
 }
 
 int StartPAD()
 {
-	PSYX_UNIMPLEMENTED();
-	return 0;
+	g_padCommEnable = 1;
+	return 1;
 }
 
 void StopPAD()
 {
-	PSYX_UNIMPLEMENTED();
+	g_padCommEnable = 0;
+}
+
+void SendPAD(char* bufA, int lenA, char* bufB, int lenB)
+{
+	// what the BIOS sends to each pad (its actuators) is not sent here;
+	// vibration goes through libpad's PadSetAct
 }
 
 void EnablePAD()

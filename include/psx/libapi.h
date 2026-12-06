@@ -56,6 +56,7 @@ extern int StartPAD();
 extern void StopPAD();
 extern void EnablePAD();
 extern void DisablePAD();
+extern void SendPAD(char *, int, char *, int);
 
 extern void FlushCache();
 extern void ReturnFromException();
