@@ -1,6 +1,8 @@
 #ifndef PSYX_PAD_H
 #define PSYX_PAD_H
 
+#include "psx/types.h"
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 extern "C" {
 #endif
