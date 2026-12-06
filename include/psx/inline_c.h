@@ -64,6 +64,10 @@ extern int doCOP2(int op);
 		MTC2(*(uint*)((char*)(r2)+0), 4);\
 		MTC2(*(uint*)((char*)(r2)+4), 5);}
 
+// mtc2 0-5: three vectors one after another (SVECTOR v[3])
+#define gte_ldv3c( r0 ) \
+	gte_ldv3( (char*)(r0), (char*)(r0)+8, (char*)(r0)+16 )
+
 // load mtc2 9,10,11
 #define gte_ldclmv( r0 ) \
 	{	MTC2(*(ushort*)((char*)(r0)), 9); \
@@ -591,6 +595,10 @@ extern int doCOP2(int op);
 
 #endif // USE_PGXP
 
+// mfc2 12-14: one word after another
+#define gte_stsxy3c( r0 ) \
+	gte_stsxy3( (char*)(r0), (char*)(r0)+4, (char*)(r0)+8 )
+
 // swc2 8
 #define gte_stdp( r0 ) \
 	{	*(uint*)((char*)(r0)) = MFC2(8);}
@@ -643,6 +651,10 @@ extern int doCOP2(int op);
 	{	*(uint*)((char*)(r0)) = MFC2(17);\
 		*(uint*)((char*)(r1)) = MFC2(18);\
 		*(uint*)((char*)(r2)) = MFC2(19);}
+
+// swc2 17,18,19: one word after another
+#define gte_stsz3c( r0 ) \
+	gte_stsz3( (char*)(r0), (char*)(r0)+4, (char*)(r0)+8 )
 
 // swc2 25,26,27
 #define gte_stlvnl( r0 ) \
