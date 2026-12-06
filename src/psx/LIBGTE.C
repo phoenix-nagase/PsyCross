@@ -4,6 +4,7 @@
 #include "psx/gtereg.h"
 
 #include <stdio.h>
+#include <math.h>
 #include "PsyX/PsyX_render.h"
 
 #include <assert.h>
@@ -1016,6 +1017,62 @@ int ratan2(int y, int x)
 		v = -v;
 
 	return v;
+}
+
+// scales (x, y, z) to length ONE; returns the sum of the squares, in 32 bits
+static int VectorNormal_xyz(int x, int y, int z, int* out)
+{
+	long long sq = (long long)x * x + (long long)y * y + (long long)z * z;
+
+	if (sq == 0)
+	{
+		out[0] = out[1] = out[2] = 0;
+		return 0;
+	}
+
+	double scale = (double)ONE / sqrt((double)sq);
+
+	out[0] = (int)(x * scale);
+	out[1] = (int)(y * scale);
+	out[2] = (int)(z * scale);
+
+	return (int)(unsigned int)sq;
+}
+
+int VectorNormal(VECTOR* v0, VECTOR* v1)
+{
+	int r[3];
+	int sq = VectorNormal_xyz(v0->vx, v0->vy, v0->vz, r);
+
+	v1->vx = r[0];
+	v1->vy = r[1];
+	v1->vz = r[2];
+
+	return sq;
+}
+
+int VectorNormalS(VECTOR* v0, SVECTOR* v1)
+{
+	int r[3];
+	int sq = VectorNormal_xyz(v0->vx, v0->vy, v0->vz, r);
+
+	v1->vx = r[0];
+	v1->vy = r[1];
+	v1->vz = r[2];
+
+	return sq;
+}
+
+int VectorNormalSS(SVECTOR* v0, SVECTOR* v1)
+{
+	int r[3];
+	int sq = VectorNormal_xyz(v0->vx, v0->vy, v0->vz, r);
+
+	v1->vx = r[0];
+	v1->vy = r[1];
+	v1->vz = r[2];
+
+	return sq;
 }
 
 int SquareRoot0(int a)

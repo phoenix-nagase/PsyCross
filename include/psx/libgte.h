@@ -84,6 +84,9 @@ extern void SetDQB(int iDQB);
 extern void SetFogNear(int a, int h);
 extern void SetFogNearFar(int a, int b, int h);
 extern int SquareRoot0(int a);
+extern int VectorNormal(VECTOR* v0, VECTOR* v1);
+extern int VectorNormalS(VECTOR* v0, SVECTOR* v1);
+extern int VectorNormalSS(SVECTOR* v0, SVECTOR* v1);
 
 extern int rsin(int a);
 extern int rcos(int a);
