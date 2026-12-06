@@ -792,6 +792,26 @@ void SetPolyG4(POLY_G4* p)
 	setPolyG4(p);
 }
 
+void SetPolyF3(POLY_F3* p)
+{
+	setPolyF3(p);
+}
+
+void SetPolyFT3(POLY_FT3* p)
+{
+	setPolyFT3(p);
+}
+
+void SetPolyG3(POLY_G3* p)
+{
+	setPolyG3(p);
+}
+
+void SetPolyGT3(POLY_GT3* p)
+{
+	setPolyGT3(p);
+}
+
 void SetDrawStp(DR_STP* p, int pbw)
 {
 	setDrawStp(p, pbw);
@@ -805,6 +825,41 @@ void SetLineF2(LINE_F2* p)
 void SetLineF4(LINE_F4* p)
 {
 	setLineF4(p);
+}
+
+void SetLineG2(LINE_G2* p)
+{
+	setLineG2(p);
+}
+
+void SetLineG3(LINE_G3* p)
+{
+	setLineG3(p);
+}
+
+void SetLineG4(LINE_G4* p)
+{
+	setLineG4(p);
+}
+
+void SetTile1(TILE_1* p)
+{
+	setTile1(p);
+}
+
+void SetTile8(TILE_8* p)
+{
+	setTile8(p);
+}
+
+void SetTile16(TILE_16* p)
+{
+	setTile16(p);
+}
+
+void SetTexWindow(DR_TWIN* p, RECT16* tw)
+{
+	setTexWindow(p, tw);
 }
 
 void TermPrim(void* p)
