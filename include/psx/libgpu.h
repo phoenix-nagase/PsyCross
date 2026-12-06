@@ -793,9 +793,15 @@ typedef struct {
  */
 typedef struct {
 	u_int	mode;		/* pixel mode */
-	RECT16	*cRECT16;		/* CLUT RECT16angle on frame buffer */
+	union {
+		RECT16	*crect;		/* CLUT rectangle on frame buffer */
+		RECT16	*cRECT16;	/* the same, by Psy-X's former name */
+	};
 	u_int*	caddr;		/* CLUT address on main memory */
-	RECT16	*pRECT16;		/* texture image RECT16angle on frame buffer */
+	union {
+		RECT16	*prect;		/* texture image rectangle on frame buffer */
+		RECT16	*pRECT16;	/* the same, by Psy-X's former name */
+	};
 	u_int*	paddr;		/* texture image address on main memory */
 } TIM_IMAGE;
 
