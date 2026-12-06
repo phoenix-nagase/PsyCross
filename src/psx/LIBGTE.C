@@ -1075,6 +1075,12 @@ int VectorNormalSS(SVECTOR* v0, SVECTOR* v1)
 	return sq;
 }
 
+int catan(int a)
+{
+	// a is a tangent in 20.12 fixed point; the angle is in 4096ths of a turn
+	return ratan2(a, ONE);
+}
+
 int SquareRoot0(int a)
 {
 	// correct Psy-Q implementation

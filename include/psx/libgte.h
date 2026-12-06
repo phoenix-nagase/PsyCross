@@ -91,6 +91,10 @@ extern int VectorNormalSS(SVECTOR* v0, SVECTOR* v1);
 extern int rsin(int a);
 extern int rcos(int a);
 extern int ratan2(int y, int x);
+/* catan is also C99's complex arc tangent, a library builtin: the SDK's is
+ * psx_catan, which games reach by the SDK's name (as rand.h does for rand) */
+#define catan psx_catan
+extern int catan(int a);
 
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
