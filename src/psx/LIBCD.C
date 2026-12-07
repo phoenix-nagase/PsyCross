@@ -989,11 +989,16 @@ void CdFlush(void)
 	// the SDK's clears the drive's pending interrupts; commands here complete at once
 }
 
+// read by the SPU's mixer (audio/PsyX_SPUSDL.cpp): one name whichever language each file is built as
+#if defined(__cplusplus)
+extern "C" { extern CdlATV g_cdMixVolume; }
+#endif
+
 CdlATV g_cdMixVolume = { 0x80, 0x00, 0x80, 0x00 };
 
 int CdMix(CdlATV* vol)
 {
-	// kept for when CD audio plays; nothing mixes it yet
+	// the SPU's mixer applies it to its CD input
 	g_cdMixVolume = *vol;
 	return 1;
 }
