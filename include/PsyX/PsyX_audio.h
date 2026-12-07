@@ -50,6 +50,9 @@ extern int PsyX_SPU_CDAudioWrite(const short* samples, int frames, int rate, int
 /* The sound queued on the CD input and not played yet, in milliseconds. */
 extern int PsyX_SPU_CDAudioQueued(void);
 
+/* Virtual time: mixes frames samples, as the device would take them, and drops them */
+extern void PsyX_SPU_Advance(int frames);
+
 /* Drops what is queued on the CD input. */
 extern void PsyX_SPU_CDAudioClear(void);
 

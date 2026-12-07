@@ -1533,7 +1533,10 @@ int CdSync(int mode, u_char * result)
 #ifdef __EMSCRIPTEN__
 			emscripten_sleep(1);
 #else
-			SDL_Delay(1);
+			if (g_virtualTime)
+				PsyX_Sys_StepVBlank();
+			else
+				SDL_Delay(1);
 #endif
 		}
 	}
@@ -1564,7 +1567,10 @@ int CdSync(int mode, u_char * result)
 	}
 
 	if (g_cdPendingCount > 0)
+	{
+		PsyX_Sys_Poll();
 		return CdlNoIntr;
+	}
 
 	if (result)
 		result[0] = CD_Status();
@@ -1584,7 +1590,10 @@ int CdReady(int mode, u_char* result)
 #ifdef __EMSCRIPTEN__
 			emscripten_sleep(1);
 #else
-			SDL_Delay(1);
+			if (g_virtualTime)
+				PsyX_Sys_StepVBlank();
+			else
+				SDL_Delay(1);
 #endif
 		}
 	}
@@ -1601,6 +1610,9 @@ int CdReady(int mode, u_char* result)
 	ready = g_cdReadySectors > 0;
 	g_cdReadySectors = 0;
 	CD_UNLOCK_DRIVE();
+
+	if (!ready)
+		PsyX_Sys_Poll();
 
 	return ready ? CdlDataReady : CdlNoIntr;
 }

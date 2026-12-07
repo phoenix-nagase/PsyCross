@@ -3,6 +3,7 @@
 #include "PsyX/PsyX_version.h"
 #include "PsyX/PsyX_globals.h"
 #include "PsyX/PsyX_public.h"
+#include "PsyX/PsyX_audio.h"
 #include "PsyX/util/timer.h"
 
 #include "gpu/PsyX_GPU.h"
@@ -43,6 +44,7 @@ SDL_Window* g_window = NULL;
 int g_swapInterval = 1;
 int g_enableSwapInterval = 1;
 int g_skipSwapInterval = 0;
+int g_virtualTime = 0;
 timerCtx_t g_vblTimer;
 
 int							g_cfg_swapInterval = 0;
@@ -161,6 +163,64 @@ int PsyX_Sys_GetVBlankCount()
 	return g_psxSysCounters[PsxCounter_VBLANK];
 }
 
+void PsyX_SetVirtualTime(int on)
+{
+	g_virtualTime = on != 0;
+}
+
+int PsyX_IsVirtualTime(void)
+{
+	return g_virtualTime;
+}
+
+int PsyX_GetVBlanks(void)
+{
+	return g_psxSysCounters[PsxCounter_VBLANK];
+}
+
+// Virtual time: one vblank, as the interrupt thread makes it, and the sound's
+// share of samples for it
+void PsyX_Sys_StepVBlank(void)
+{
+	static double spuDue = 0.0;
+	const int rate = g_vmode == MODE_NTSC ? VBLANK_FREQUENCY_NTSC : VBLANK_FREQUENCY_PAL;
+	int frames;
+
+	SDL_LockMutex(g_intrMutex);
+
+	PsyX_CD_Interrupts();
+
+	if (vsync_callback)
+		vsync_callback();
+
+	SDL_UnlockMutex(g_intrMutex);
+
+	g_psxSysCounters[PsxCounter_VBLANK]++;
+
+	spuDue += 44100.0 / rate;
+	frames = (int)spuDue;
+	spuDue -= frames;
+#ifdef PSYX_SPU_SDL
+	PsyX_SPU_Advance(frames);
+#endif
+}
+
+// Virtual time: a poll that does not wait. A game that loops on the counter or
+// the drive would never see them change, so every so many polls make a vblank.
+void PsyX_Sys_Poll(void)
+{
+	static int polls = 0;
+
+	if (!g_virtualTime)
+		return;
+
+	if (++polls >= 64)
+	{
+		polls = 0;
+		PsyX_Sys_StepVBlank();
+	}
+}
+
 int intrThreadMain(void* data)
 {
 	// the vblanks are counted against a schedule (next vblank = previous one + timestep), not by
@@ -216,9 +276,11 @@ static int PsyX_Sys_InitialiseCore()
 	Util_InitHPCTimer(&g_vblTimer);
 #else
 
-	g_intrThread = SDL_CreateThread(intrThreadMain, "psyX_intr", NULL);
+	// virtual time: the waits make the vblanks, no thread
+	if (!g_virtualTime)
+		g_intrThread = SDL_CreateThread(intrThreadMain, "psyX_intr", NULL);
 
-	if (NULL == g_intrThread)
+	if (NULL == g_intrThread && !g_virtualTime)
 	{
 		eprinterr("SDL_CreateThread failed: %s\n", SDL_GetError());
 		return 0;
@@ -796,7 +858,7 @@ char PsyX_BeginScene()
 	assert(!begin_scene_flag);
 
 	{
-		int swapInterval = (g_cfg_swapInterval && g_enableSwapInterval && !g_skipSwapInterval) ? g_swapInterval : 0;
+		int swapInterval = (g_cfg_swapInterval && g_enableSwapInterval && !g_skipSwapInterval && !g_virtualTime) ? g_swapInterval : 0;
 
 		// Maximum is (ScreenRefreshRate / 2). 
 		// If our screen refresh rate is lower than our PSX vmode refresh rate, 
@@ -1011,6 +1073,16 @@ void PsyX_WaitForTimestep(int count)
 	{	
 		static int swapLastVbl = 0;
 
+		// virtual time: the wait makes the vblanks
+		if (g_virtualTime)
+		{
+			while (g_psxSysCounters[PsxCounter_VBLANK] - swapLastVbl < count)
+				PsyX_Sys_StepVBlank();
+
+			swapLastVbl = g_psxSysCounters[PsxCounter_VBLANK];
+			return;
+		}
+
 		int vbl;
 		do
 		{
@@ -1042,8 +1114,12 @@ void PsyX_Shutdown()
 
 		int returnValue;
 		SDL_WaitThread(g_intrThread, &returnValue);
+	}
 
+	if (g_intrMutex)
+	{
 		SDL_DestroyMutex(g_intrMutex);
+		g_intrMutex = NULL;
 	}
 
 	SDL_DestroyWindow(g_window);

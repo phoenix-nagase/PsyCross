@@ -15,6 +15,12 @@ extern int g_vmode;
 extern int g_activeKeyboardControllers;
 
 extern int PsyX_Sys_GetVBlankCount();
+
+// virtual time (PsyX_SetVirtualTime): a poll of the counter or the drive that
+// does not wait; every so many make a vblank
+extern int g_virtualTime;
+extern void PsyX_Sys_Poll(void);
+extern void PsyX_Sys_StepVBlank(void);
 extern int PsyX_Sys_SetVMode(int mode);
 
 // the CD drive's interrupts that are due (LIBCD.C), from the vblank interrupt

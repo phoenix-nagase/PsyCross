@@ -292,6 +292,10 @@ int GR_InitialiseGLContext(char* windowName, int fullscreen)
 	if(g_windowWidth <= 0 || g_windowHeight <= 0)
 		windowFlags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 
+	// virtual time is for tests: nobody watches
+	if (PsyX_IsVirtualTime())
+		windowFlags = (windowFlags & ~(SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) | SDL_WINDOW_HIDDEN;
+
 	g_window = SDL_CreateWindow(windowName, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, g_windowWidth, g_windowHeight, windowFlags);
 
 	if (g_window == NULL)

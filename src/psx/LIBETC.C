@@ -32,7 +32,8 @@ int VSync(int mode)
 {
 	if (mode < 0)
 	{
-		// don't wait but still return vblank count
+		// don't wait but still return vblank count; a game may loop on it
+		PsyX_Sys_Poll();
 		return PsyX_Sys_GetVBlankCount();
 	}
 

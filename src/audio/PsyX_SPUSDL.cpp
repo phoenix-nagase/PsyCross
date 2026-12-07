@@ -434,6 +434,23 @@ int PsyX_SPU_CDAudioWrite(const short* samples, int frames, int rate, int stereo
 	return taken;
 }
 
+void PsyX_SPU_Advance(int frames)
+{
+	static short scratch[1024 * 2];
+
+	// what the device would have taken, mixed and dropped: voices end, the CD's
+	// queue drains
+	while (frames > 0)
+	{
+		const int n = frames > 1024 ? 1024 : frames;
+
+		SPU_LOCK();
+		SPU_AudioCallback(NULL, (Uint8*)scratch, n * 4);
+		SPU_UNLOCK();
+		frames -= n;
+	}
+}
+
 int PsyX_SPU_CDAudioQueued(void)
 {
 	return (int)((Sint64)s_cdCount * 1000 / SPU_RATE);
@@ -465,6 +482,10 @@ int PsyX_SPUAL_InitSound()
 		SDL_AudioSpec want, have;
 
 		s_audioInit = 1;
+
+		// virtual time: no device, the vblanks pull the samples (PsyX_SPU_Advance)
+		if (g_virtualTime)
+			return 1;
 
 		if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
 		{

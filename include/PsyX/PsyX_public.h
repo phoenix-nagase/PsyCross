@@ -100,6 +100,19 @@ extern void PsyX_GetPSXWidescreenMappedViewport(struct _RECT16* rect);
 /* Waits for timer */
 extern void PsyX_WaitForTimestep(int count);
 
+/* Virtual time, for tests: call before PsyX_Initialise. The vblanks no longer
+   follow the clock: a wait for one (VSync) makes it at once, with what a
+   vblank does (the CD drive's interrupts, the VSyncCallback, the sound's
+   share of samples, mixed and dropped), so the game runs as fast as the host
+   draws it. No audio device is opened and the window is hidden. A game that
+   polls the counter (VSync(-1)) or the drive (CdSync, CdReady) without
+   waiting gets a vblank every so many polls. */
+extern void PsyX_SetVirtualTime(int on);
+extern int PsyX_IsVirtualTime(void);
+
+/* The vblanks counted since the start, without the side effects of VSync */
+extern int PsyX_GetVBlanks(void);
+
 /* Changes swap interval state */
 extern void PsyX_EnableSwapInterval(int enable);
 
