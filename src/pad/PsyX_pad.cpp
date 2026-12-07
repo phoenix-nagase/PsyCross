@@ -36,11 +36,16 @@ int PsyX_Pad_InitSystem()
 	// init keyboard state
 	g_sdlKeyboardState = SDL_GetKeyboardState(NULL);
 
-	if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_HAPTIC) < 0)
+	if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) < 0)
 	{
 		eprinterr("Failed to initialise SDL GameController subsystem!\n");
 		return 0;
 	}
+
+	// Haptics are optional: some platforms (the web) have none, and a
+	// controller's rumble does not need them (SDL_GameControllerRumble).
+	if (SDL_InitSubSystem(SDL_INIT_HAPTIC) < 0)
+		eprintinfo("No SDL haptic subsystem: %s\n", SDL_GetError());
 
 	// Add more controllers from custom file
 	SDL_GameControllerAddMappingsFromFile("gamecontrollerdb.txt");
@@ -52,7 +57,7 @@ int PsyX_Pad_InitSystem()
 void PsyX_Pad_Debug_ListControllers()
 {
 	int numJoysticks = SDL_NumJoysticks();
-	int numHaptics = SDL_NumHaptics();
+	int numHaptics = SDL_WasInit(SDL_INIT_HAPTIC) ? SDL_NumHaptics() : 0;
 
 	if (numJoysticks)
 	{
@@ -78,7 +83,7 @@ void PsyX_Pad_Debug_ListControllers()
 			eprintinfo("  %d '%s'\n", i, SDL_HapticName(i));
 		}
 	}
-	else
+	else if (SDL_WasInit(SDL_INIT_HAPTIC))
 		eprintwarn("No SDL haptics found!\n");
 }
 
@@ -145,9 +150,13 @@ void PsyX_Pad_Event_ControllerAdded(Sint32 deviceId)
 	int i;
 	PsyXController* controller;
 
-	// reinitialize haptics (why we still here?)
-	SDL_QuitSubSystem(SDL_INIT_HAPTIC);			// FIXME: this will crash if you already have haptics
-	SDL_InitSubSystem(SDL_INIT_HAPTIC);
+	// Haptic devices are enumerated when the subsystem starts: restart it
+	// for the new controller's, where there is one.
+	if (SDL_WasInit(SDL_INIT_HAPTIC))
+	{
+		SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+		SDL_InitSubSystem(SDL_INIT_HAPTIC);
+	}
 
 	PsyX_Pad_Debug_ListControllers();
 
