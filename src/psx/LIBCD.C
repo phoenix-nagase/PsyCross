@@ -115,6 +115,7 @@ int g_cdHeadSector = 0;						// where CdlSetloc put the head: the sector the nex
 int g_cdReadDoneFlag = 1;
 
 char g_cdImageBinaryFileName[2048] = { 0 };
+char g_cdCueFileName[2048] = { 0 };
 int g_UseCDImage = 0;
 
 int PsyX_IsCDImageInit()
@@ -178,11 +179,32 @@ static int CD_ReadSector(int lba, Sector* sector)
 	return 1;
 }
 
+// a name ending in .cue (any case)
+static int IsCueSheetName(const char* name)
+{
+	size_t len = strlen(name);
+
+	return len >= 4 && name[len - 4] == '.' &&
+		tolower((u_char)name[len - 3]) == 'c' &&
+		tolower((u_char)name[len - 2]) == 'u' &&
+		tolower((u_char)name[len - 1]) == 'e';
+}
+
 void PsyX_CDFS_Init(const char* imageFileName, int track /*= 0*/, int sectorSize /*= 0*/)
 {
 	g_UseCDImage = 1;
 
-	strcpy(g_cdImageBinaryFileName, imageFileName);
+	// a cue sheet names the image, read by CdInit
+	if (IsCueSheetName(imageFileName))
+	{
+		strncpy(g_cdCueFileName, imageFileName, sizeof(g_cdCueFileName) - 1);
+		g_cdImageBinaryFileName[0] = 0;
+	}
+	else
+	{
+		strncpy(g_cdImageBinaryFileName, imageFileName, sizeof(g_cdImageBinaryFileName) - 1);
+		g_cdCueFileName[0] = 0;
+	}
 
 	if (track > 0)
 		g_cdCurrentTrack = track;
@@ -688,111 +710,152 @@ int OpenBinaryImageFile()
 	return 1;
 }
 
-// TODO: don't just rely on cue sheet
-// use this https://gist.github.com/ceritium/139577 to detect Mode 1 or Mode 2
-int ParseCueSheet()
+// The next word of a cue sheet line, or a name in quotes, copied to `dest`
+// (at most `size` - 1 characters). Returns where the line goes on.
+static const char* CueNextWord(const char* str, char* dest, int size)
 {
-	if(g_imageFile.basePtr || strlen(g_cdImageBinaryFileName))
-		return OpenBinaryImageFile();
-	
-	int cdMode;
-	char* binFileName = NULL;
-	FILE* cueFp = fopen(DISC_CUE_FILENAME, "rb");
+	int n = 0;
+
+	while (*str == ' ' || *str == '\t')
+		str++;
+
+	if (*str == '"')
+	{
+		for (str++; *str && *str != '"' && *str != '\r' && *str != '\n'; str++)
+		{
+			if (n < size - 1)
+				dest[n++] = *str;
+		}
+
+		if (*str == '"')
+			str++;
+	}
+	else
+	{
+		for (; *str && !isspace((u_char)*str); str++)
+		{
+			if (n < size - 1)
+				dest[n++] = *str;
+		}
+	}
+
+	dest[n] = 0;
+	return str;
+}
+
+// Reads a cue sheet: the image is the file of its first data track (MODE1/2048,
+// MODE1/2352 or MODE2/2352), with that sector size. A file name that is not a full
+// path is taken from the sheet's folder.
+static int ReadCueSheet(const char* cueFileName)
+{
+	char fileName[1024] = { 0 };
+	char word[1024];
+	const char* str;
+	int found = 0;
+
+	FILE* cueFp = fopen(cueFileName, "rb");
 
 	if (cueFp == NULL)
 	{
-		eprinterr("%s not found.\n", DISC_CUE_FILENAME);
+		eprinterr("%s not found.\n", cueFileName);
 		return 0;
 	}
 
 	fseek(cueFp, 0, SEEK_END);
-
-	unsigned int cueSheetFileLength = ftell(cueFp);
-	char* cueSheet = (char*)malloc(cueSheetFileLength);
-	
+	long cueSheetFileLength = ftell(cueFp);
 	fseek(cueFp, 0, SEEK_SET);
-	fread(cueSheet, cueSheetFileLength, 1, cueFp);
 
-	//Null terminated
-	char* string = &cueSheet[0];
-	if (!strncmp(string, "FILE", 4))
+	char* cueSheet = (char*)malloc(cueSheetFileLength + 1);
+	cueSheetFileLength = fread(cueSheet, 1, cueSheetFileLength, cueFp);
+	cueSheet[cueSheetFileLength] = 0;
+	fclose(cueFp);
+
+	for (str = cueSheet; *str && !found; )
 	{
-		//Read the binary name since it's a file
-		string += 5;
-		if (isspace(string[0]))
+		str = CueNextWord(str, word, sizeof(word));
+
+		if (!strcmp(word, "FILE"))
 		{
-			string++;
+			str = CueNextWord(str, fileName, sizeof(fileName));
+		}
+		else if (!strcmp(word, "TRACK"))
+		{
+			int track, mode, size;
+
+			str = CueNextWord(str, word, sizeof(word));
+			track = atoi(word);
+
+			str = CueNextWord(str, word, sizeof(word));
+
+			if (sscanf(word, "MODE%d/%d", &mode, &size) == 2 && fileName[0] &&
+				(size == CD_SECTOR_SIZE || size == CD_SECTOR_SIZE_MODE2))
+			{
+				g_cdCurrentTrack = track;
+				g_cdSectorSize = size;
+				found = 1;
+
+				eprintinfo("CUE: '%s' is Mode %d image\n", fileName, mode);
+			}
 		}
 
-		//Get file name length
-		char* afterFileName = string;
-		char fileNameLength = 0;
-		//While
-		while (!isspace(afterFileName[0]))
-		{
-			afterFileName++;
-			fileNameLength++;
-		}
+		// on to the next line
+		while (*str && *str != '\n')
+			str++;
 
-		if (string[0] == '"')
-		{
-			string[fileNameLength - 1] = 0;
-			string++;
-		}
-
-		binFileName = string;
-		string = afterFileName;
-
-		if (isspace(string[0]))
-			string++;
-
-		/* Get Type of BIN file */
-		assert(!strncmp(string, "BINARY", 6));
-		string += 6;
-
-		while (isspace(string[0]))
-			string++;
-
-		/* Get Track of BIN file */
-		assert(!strncmp(string, "TRACK", 5));
-		string += 5;
-
-		while (isspace(string[0]))
-			string++;
-
-		g_cdCurrentTrack = atoi(string);
-
-		string += 2;
-
-		while (isspace(string[0]))
-			string++;
-
-		assert(!strncmp(string, "MODE", 4));
-		string += 4;
-
-		cdMode = atoi(string);
-		string++;
-
-		assert(string[0] == '/');
-		string++;
-
-		g_cdSectorSize = atoi(string);
-
-		assert(g_cdSectorSize == CD_SECTOR_SIZE_MODE2);
-
-		fclose(cueFp);
-
-		// copy file name
-		strcpy(g_cdImageBinaryFileName, binFileName);
-		
-		free(cueSheet);
-
-		eprintinfo("CUE: '%s' is Mode %d image\n", g_cdImageBinaryFileName, cdMode);
-		
-		OpenBinaryImageFile();
+		if (*str)
+			str++;
 	}
 
+	free(cueSheet);
+
+	if (!found)
+	{
+		eprinterr("%s has no data track.\n", cueFileName);
+		return 0;
+	}
+
+	// the sheet's folder, unless the name is a full path
+	g_cdImageBinaryFileName[0] = 0;
+
+	if (fileName[0] != '/' && fileName[0] != '\\' && fileName[1] != ':')
+	{
+		const char* slash = strrchr(cueFileName, '/');
+		const char* backslash = strrchr(cueFileName, '\\');
+
+		if (backslash > slash)
+			slash = backslash;
+
+		if (slash)
+		{
+			int len = slash + 1 - cueFileName;
+
+			if (len >= (int)sizeof(g_cdImageBinaryFileName))
+				return 0;
+
+			memcpy(g_cdImageBinaryFileName, cueFileName, len);
+			g_cdImageBinaryFileName[len] = 0;
+		}
+	}
+
+	if (strlen(g_cdImageBinaryFileName) + strlen(fileName) >= sizeof(g_cdImageBinaryFileName))
+		return 0;
+
+	strcat(g_cdImageBinaryFileName, fileName);
+
 	return 1;
+}
+
+// Opens the image: the one PsyX_CDFS_Init named, or the one its cue sheet names
+// (IMAGE.CUE when it was given none).
+int ParseCueSheet()
+{
+	if (g_imageFile.basePtr || strlen(g_cdImageBinaryFileName))
+		return OpenBinaryImageFile();
+
+	if (!ReadCueSheet(g_cdCueFileName[0] ? g_cdCueFileName : DISC_CUE_FILENAME))
+		return 0;
+
+	return OpenBinaryImageFile();
 }
 
 int CdInit(void)

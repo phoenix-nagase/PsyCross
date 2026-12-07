@@ -194,7 +194,9 @@ typedef struct {
 extern "C" {
 #endif
 
-/* Initializes CD filesystem using ISO 9660 compliant file */
+/* Initializes CD filesystem using ISO 9660 compliant file: a disc image of raw
+   2352-byte sectors (.bin) or 2048-byte ones (.iso), or a cue sheet naming one;
+   a sectorSize of 0 finds it from the image */
 extern void PsyX_CDFS_Init(const char* imageFileName, int track /*= 0*/, int sectorSize /*= 0*/);
 
 /* Initializes CD filesystem using ISO 9660 compliant stream */
