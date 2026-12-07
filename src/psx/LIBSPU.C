@@ -195,7 +195,20 @@ int SpuClearReverbWorkArea(int mode)
 
 void SpuSetCommonAttr(SpuCommonAttr* attr)
 {
+#ifdef PSYX_SPU_SDL
+	PsyX_SPUAL_SetCommonAttr(attr);
+#else
 	PSYX_UNIMPLEMENTED();
+#endif
+}
+
+void SpuGetCommonAttr(SpuCommonAttr* attr)
+{
+#ifdef PSYX_SPU_SDL
+	PsyX_SPUAL_GetCommonAttr(attr);
+#else
+	PSYX_UNIMPLEMENTED();
+#endif
 }
 
 int SpuInitMalloc(int num, char* top)
@@ -227,9 +240,16 @@ unsigned int SpuFlush(unsigned int ev)
 
 void SpuSetCommonMasterVolume(short mvol_left, short mvol_right)// (F)
 {
-	//MasterVolume.VolumeLeft.Raw = mvol_left;
-	//MasterVolume.VolumeRight.Raw = mvol_right;
+#ifdef PSYX_SPU_SDL
+	SpuCommonAttr attr;
+
+	attr.mask = SPU_COMMON_MVOLL | SPU_COMMON_MVOLR;
+	attr.mvol.left = mvol_left;
+	attr.mvol.right = mvol_right;
+	PsyX_SPUAL_SetCommonAttr(&attr);
+#else
 	PSYX_UNIMPLEMENTED();
+#endif
 }
 
 int SpuSetReverbModeType(int mode)
@@ -366,12 +386,29 @@ SpuIRQCallbackProc SpuSetIRQCallback(SpuIRQCallbackProc x)
 
 void SpuSetCommonCDMix(int cd_mix)
 {
+#ifdef PSYX_SPU_SDL
+	SpuCommonAttr attr;
+
+	attr.mask = SPU_COMMON_CDMIX;
+	attr.cd.mix = cd_mix;
+	PsyX_SPUAL_SetCommonAttr(&attr);
+#else
 	PSYX_UNIMPLEMENTED();
+#endif
 }
 
 void SpuSetCommonCDVolume(short cd_left, short cd_right)
 {
+#ifdef PSYX_SPU_SDL
+	SpuCommonAttr attr;
+
+	attr.mask = SPU_COMMON_CDVOLL | SPU_COMMON_CDVOLR;
+	attr.cd.volume.left = cd_left;
+	attr.cd.volume.right = cd_right;
+	PsyX_SPUAL_SetCommonAttr(&attr);
+#else
 	PSYX_UNIMPLEMENTED();
+#endif
 }
 
 void SpuSetCommonCDReverb(int cd_reverb)

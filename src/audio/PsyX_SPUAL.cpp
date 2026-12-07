@@ -1,3 +1,6 @@
+// The SPU on OpenAL. With PSYX_SPU_SDL the one on SDL's audio is built instead (PsyX_SPUSDL.cpp).
+#ifndef PSYX_SPU_SDL
+
 #include "../PsyX_main.h"
 
 #include "psx/libspu.h"
@@ -854,3 +857,5 @@ u_int PsyX_SPUAL_GetReverbVoice()
 	}
 	return bits;
 }
+
+#endif // !PSYX_SPU_SDL

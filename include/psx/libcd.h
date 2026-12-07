@@ -208,6 +208,13 @@ extern void PsyX_CDFS_Init_Mem(const u_int* data, int size, int track /*= 0*/, i
    at the end of the image, 0 with no image open (CdInit opens it) */
 extern int PsyX_CD_ReadSectors(int lba, int count, void* buf);
 
+/* As PsyX_CD_ReadSectors, with each sector whole from its sub-header on: 2336 bytes,
+   the 8 of the sub-header (file, channel, submode and coding, twice), then the 2048
+   of data and their check bytes (Form 1) or 2324 of data (Form 2: XA audio, the
+   sectors of a movie). For a game that plays its streams from the image itself. An
+   image of 2048-byte sectors has data sectors only */
+extern int PsyX_CD_ReadRawSectors(int lba, int count, void* buf);
+
 void	StSetRing(u_int *ring_addr,u_int ring_size);
 void	StClearRing(void);
 void	StUnSetRing(void);

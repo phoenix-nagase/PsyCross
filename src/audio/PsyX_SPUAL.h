@@ -35,6 +35,12 @@ extern int PsyX_SPUAL_GetReverbState();
 extern u_int PsyX_SPUAL_SetReverbVoice(int on_off, u_int voice_bit);
 extern u_int PsyX_SPUAL_GetReverbVoice();
 
+#ifdef PSYX_SPU_SDL
+// the SPU on SDL's audio only: master and CD input volumes
+extern void PsyX_SPUAL_SetCommonAttr(SpuCommonAttr* attr);
+extern void PsyX_SPUAL_GetCommonAttr(SpuCommonAttr* attr);
+#endif
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
 #endif
