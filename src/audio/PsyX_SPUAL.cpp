@@ -508,7 +508,7 @@ static int decodeSound(u_char* iData, int soundSize, short* oData, int* loopStar
 static void UpdateVoiceSample(SPUALVoice* voice)
 {
 	static short waveBuffer[SPU_REALMEMSIZE];
-	int loopStart, loopLen, count;
+	int loopStart, loopLen, count, size;
 	ALuint alSource, alBuffer;
 
 	//if (!voice->sampledirty)
@@ -525,7 +525,14 @@ static void UpdateVoiceSample(SPUALVoice* voice)
 	loopStart = 0;
 	loopLen = 0;
 
-	count = decodeSound(s_SpuMemory.samplemem + voice->attr.addr, SPU_MEMSIZE - voice->attr.addr, waveBuffer, &loopStart, &loopLen, 1);
+	// no more than waveBuffer holds (16 bytes of ADPCM are 28 samples): a sound with no end flag,
+	// as when a key is set on before its sound is in SPU memory, is decoded to the end of that memory
+	size = SPU_MEMSIZE - voice->attr.addr;
+
+	if (size > (SPU_REALMEMSIZE / 28) * 16)
+		size = (SPU_REALMEMSIZE / 28) * 16;
+
+	count = decodeSound(s_SpuMemory.samplemem + voice->attr.addr, size, waveBuffer, &loopStart, &loopLen, 1);
 
 	if (count == 0)
 		return;
