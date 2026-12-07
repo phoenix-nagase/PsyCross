@@ -66,10 +66,23 @@ void ClearSplits()
 	g_splits[0].texFormat = (TexFormat)0xFFFF;
 }
 
+// Is the drawing environment's area on the screen?
+// It is with dfe, and on an interlaced display when it lies in the display area:
+// there dfe is off to keep the GPU off the field being shown, the drawing is still what is shown
+static bool DrawEnvOnScreen(const DRAWENV& drawenv, const DISPENV& dispenv)
+{
+	if (drawenv.dfe)
+		return true;
+
+	return dispenv.isinter &&
+		drawenv.clip.x >= dispenv.disp.x && drawenv.clip.x + drawenv.clip.w <= dispenv.disp.x + dispenv.disp.w &&
+		drawenv.clip.y >= dispenv.disp.y && drawenv.clip.y + drawenv.clip.h <= dispenv.disp.y + dispenv.disp.h;
+}
+
 template<class T>
 void DrawEnvDimensions(T& width, T& height)
 {
-	if (activeDrawEnv.dfe)
+	if (DrawEnvOnScreen(activeDrawEnv, activeDispEnv))
 	{
 		width = activeDispEnv.disp.w;
 		height = activeDispEnv.disp.h;
@@ -83,7 +96,7 @@ void DrawEnvDimensions(T& width, T& height)
 
 void DrawEnvOffset(float& ofsX, float& ofsY)
 {
-	if (activeDrawEnv.dfe)
+	if (DrawEnvOnScreen(activeDrawEnv, activeDispEnv))
 	{
 		// also make offset in draw dimensions range to prevent flicker
 		const int x = activeDispEnv.disp.x;
@@ -736,7 +749,7 @@ void DrawSplit(const GPUDrawSplit& split)
 	if (split.texFormat == TF_32_BIT_RGBA)
 		GR_SetOverrideTextureSize(split.drawenv.tw.w, split.drawenv.tw.h);
 
-	const bool drawOnScreen = split.drawenv.dfe;
+	const bool drawOnScreen = DrawEnvOnScreen(split.drawenv, split.dispenv);
 	GR_SetupClipMode(&split.drawenv.clip, drawOnScreen);
 	GR_SetOffscreenState(&split.drawenv.clip, !drawOnScreen);
 
