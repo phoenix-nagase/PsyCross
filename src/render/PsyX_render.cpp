@@ -929,6 +929,30 @@ TextureID GR_CreateRGBATexture(int width, int height, u_char* data /*= nullptr*/
 	return newTexture;
 }
 
+unsigned int PsyX_CreateRGBATexture(int width, int height)
+{
+	TextureID texture = GR_CreateRGBATexture(width, height, NULL);
+
+	// the texture PsyCross takes as bound
+	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
+	return texture;
+}
+
+void PsyX_UpdateRGBATexture(unsigned int texture, int width, int height, const unsigned char* rgba)
+{
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
+}
+
+void PsyX_DestroyRGBATexture(unsigned int texture)
+{
+	if (g_lastBoundTexture == texture)
+		g_lastBoundTexture = 0;
+
+	GR_DestroyTexture(texture);
+}
+
 //--------------------------------------------------------------------------------------------
 // The screen: what is drawn on screen goes to a render target the size of VRAM (times a scale),
 // each display area at its place in VRAM, and the display's area is shown in the window at the

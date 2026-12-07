@@ -106,6 +106,16 @@ extern void PsyX_EnableSwapInterval(int enable);
 /* Changes swap interval interval interval */
 extern void PsyX_SetSwapInterval(int interval);
 
+/* A texture of the host's of width x height, 32 bits a pixel (RGBA), drawn with DR_PSYX_TEX (SetPsyXTexture):
+   a picture of more colours than VRAM's 15 bits, as a movie's 24. Returns its name, for SetPsyXTexture */
+extern unsigned int PsyX_CreateRGBATexture(int width, int height);
+
+/* Replaces the texture's top left width x height pixels (RGBA, rows of width) */
+extern void PsyX_UpdateRGBATexture(unsigned int texture, int width, int height, const unsigned char* rgba);
+
+/* Deletes the texture */
+extern void PsyX_DestroyRGBATexture(unsigned int texture);
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
 #endif
