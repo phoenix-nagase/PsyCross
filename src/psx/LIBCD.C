@@ -95,6 +95,7 @@ typedef struct commandQueue
 	u_char* p;
 	u_int processed;
 	u_int count;
+	int sector;		// the next sector to read
 }commandQueue_s, *commandQueue_p;
 
 
@@ -105,10 +106,11 @@ int g_cdComQueueIndex = 0;
 int g_cdComQueueCount = 0;
 
 int g_cdCurrentSector = 0;
-int g_cdSectorSize = CD_SECTOR_SIZE_MODE2;	// default
+int g_cdSectorSize = 0;						// bytes a sector in the image: 2352 (raw) or 2048; 0 finds it from the image
 int g_cdCurrentTrack = 1;					// default
 int g_cdNumFrames = 0;
 int g_CD_com = 0;
+int g_cdHeadSector = 0;						// where CdlSetloc put the head: the sector the next read starts at
 
 int g_cdReadDoneFlag = 1;
 
@@ -118,6 +120,62 @@ int g_UseCDImage = 0;
 int PsyX_IsCDImageInit()
 {
 	return g_imageFile.fp != NULL || g_imageFile.basePtr != NULL;
+}
+
+#ifndef __EMSCRIPTEN__
+// the image is read from the game's thread, the CD spooler's and the interrupts'
+SDL_mutex* g_cdImageMutex = NULL;
+#define CD_LOCK_IMAGE()		SDL_LockMutex(g_cdImageMutex)
+#define CD_UNLOCK_IMAGE()	SDL_UnlockMutex(g_cdImageMutex)
+#else
+#define CD_LOCK_IMAGE()
+#define CD_UNLOCK_IMAGE()
+#endif
+
+// Reads sector `lba` of the image as a raw 2352-byte Mode 2 sector. An image of
+// 2048-byte sectors (.iso) keeps only the data: the sync, header and sub-header of
+// a Form 1 data sector are made up around it, so that every reader sees one layout.
+// A raw Mode 1 sector's data is moved to where Mode 2 has it. Returns 0 past the
+// end of the image.
+static int CD_ReadSector(int lba, Sector* sector)
+{
+	if (lba < 0 || lba >= g_cdNumFrames)
+		return 0;
+
+	CD_LOCK_IMAGE();
+
+	vfseek(&g_imageFile, lba * g_cdSectorSize, SEEK_SET);
+
+	if (g_cdSectorSize == CD_SECTOR_SIZE)
+	{
+		CdlLOC loc;
+
+		memset(sector, 0, sizeof(Sector));
+		vfread(sector->data, CD_SECTOR_SIZE, 1, &g_imageFile);
+
+		memset(sector->sync + 1, 0xFF, 10);
+		CdIntToPos(lba, &loc);
+		sector->addr[0] = loc.minute;
+		sector->addr[1] = loc.second;
+		sector->addr[2] = loc.sector;
+		sector->mode = 2;
+		sector->subHead[2] = sector->subHead[6] = 0x08;	// data, Form 1
+	}
+	else
+	{
+		vfread(sector, sizeof(Sector), 1, &g_imageFile);
+
+		if (sector->mode == 1)
+		{
+			memmove(sector->data, sector->subHead, CD_SECTOR_SIZE);
+			memset(sector->subHead, 0, sizeof(sector->subHead));
+			sector->subHead[2] = sector->subHead[6] = 0x08;
+		}
+	}
+
+	CD_UNLOCK_IMAGE();
+
+	return 1;
 }
 
 void PsyX_CDFS_Init(const char* imageFileName, int track /*= 0*/, int sectorSize /*= 0*/)
@@ -150,29 +208,6 @@ void PsyX_CDFS_Init_Mem(const u_int* data, int size, int track /*= 0*/, int sect
 		g_cdSectorSize = sectorSize;
 }
 
-// utility function
-int GetCurrentDirName(char* dest, char* src)
-{
-	char* str;
-
-	str = dest;
-	
-	// start with folders
-	strncpy(str, src, 16);
-	
-	while (*str)
-	{
-		if (*str == '\\')
-		{
-			*str = 0;
-			break;
-		}
-		str++;
-	}
-
-	return str - dest;
-}
-
 //----------------------------------------------------------
 
 typedef void(*CdlDataCB)(void);
@@ -199,15 +234,46 @@ int PsyX_CD_CheckImageAvailable()
 	return 0;
 }
 
+// The directory record (TOC) whose name is the `len` characters at `name`, in the
+// directory at sector `dirSector` of `dirSize` bytes. Copies it to `found`.
+static int CD_FindInDirectory(int dirSector, int dirSize, const char* name, int len, TOC* found)
+{
+	Sector sector;
+	int s, ofs;
+
+	for (s = 0; s * CD_SECTOR_SIZE < dirSize; s++)
+	{
+		if (!CD_ReadSector(dirSector + s, &sector))
+			return 0;
+
+		// records do not cross sectors: a zero length ends the sector's
+		for (ofs = 0; ofs + (int)sizeof(TOC) <= CD_SECTOR_SIZE; )
+		{
+			TOC* toc = (TOC*)&sector.data[ofs];
+
+			if (toc->tocEntryLength == 0)
+				break;
+
+			// the name is not terminated: compare its length too
+			if (toc->nameLength == len && ofs + (int)sizeof(TOC) + len <= CD_SECTOR_SIZE &&
+				!memcmp(&sector.data[ofs + sizeof(TOC)], name, len))
+			{
+				*found = *toc;
+				return 1;
+			}
+
+			ofs += toc->tocEntryLength;
+		}
+	}
+
+	return 0;
+}
+
 CdlFILE* CdSearchFile(CdlFILE* fp, char* name)
 {
-	char pathPart[16];
-	int tocLocalOffset;
-	TOC* toc;
-	int pathOfs;
-	int dirLevel;
-
 	Sector sector;
+	TOC toc;
+	int dirSector, dirSize, len;
 
 	memset(fp, 0, sizeof(CdlFILE));
 
@@ -224,73 +290,46 @@ CdlFILE* CdSearchFile(CdlFILE* fp, char* name)
 #ifdef _DEBUG
 	eprintf("CdSearchFile: %s\n", name);
 #endif
-	
-	dirLevel = 0;
-	
-	// go to sector 22
-	vfseek(&g_imageFile, CD_ROOT_DIRECTORY_SECTOR * g_cdSectorSize, SEEK_SET);
-	vfread(&sector, sizeof(Sector), 1, &g_imageFile);
-	
-	toc = (TOC*)&sector.data[0];
-	tocLocalOffset = 0;
+
+	// the root directory's record is in the primary volume descriptor (sector 16)
+	if (!CD_ReadSector(16, &sector))
+		return NULL;
+
+	toc = *(TOC*)&sector.data[156];
+	dirSector = toc.sectorPosition[0];
+	dirSize = toc.fileSize[0];
 
 	if (name[0] == '\\')
 		name++;
 
-	pathOfs = GetCurrentDirName(pathPart, name);
-
-	while (toc->tocEntryLength != 0)
+	for (;;)
 	{
-		char* itemNameStr = (char*)&sector.data[tocLocalOffset + sizeof(TOC)];
+		// the next part of the path
+		for (len = 0; name[len] && name[len] != '\\'; len++)
+			;
 
-		// skip . and .. for now
-		if (*itemNameStr == 0 || *itemNameStr == 1)
-		{
-			tocLocalOffset += toc->tocEntryLength;
-			toc = (TOC*)&sector.data[tocLocalOffset];
-			
-			continue;
-		}
-		
-		if (!strcmp(itemNameStr, pathPart))
-		{
-			if(toc->flags & 2) // is directory
-			{
-				// get next directory name
-				pathOfs += GetCurrentDirName(pathPart, name + pathOfs + 1) + 1;
+		if (!CD_FindInDirectory(dirSector, dirSize, name, len, &toc))
+			return NULL;
 
-				// read the needed sector with directory contents
-				dirLevel++;
-				vfseek(&g_imageFile, toc->sectorPosition[0] * g_cdSectorSize, SEEK_SET);
-				vfread(&sector, sizeof(Sector), 1, &g_imageFile);
+		if (name[len] == 0)
+			break;
 
-				tocLocalOffset = 0;;
-				toc = (TOC*)&sector.data[tocLocalOffset];
-				continue;
-			}
-			
-			memcpy(fp->name, itemNameStr, toc->nameLength);
-			
-			fp->size = toc->fileSize[0];
-			
-			vfseek(&g_imageFile, toc->sectorPosition[0] * g_cdSectorSize, SEEK_SET);
-			vfread(&sector, sizeof(Sector), 1, &g_imageFile);
-			
-			fp->pos.minute = sector.addr[0];
-			fp->pos.second = sector.addr[1];
-			fp->pos.sector = sector.addr[2];
+		if (!(toc.flags & 2))	// not a directory
+			return NULL;
 
-#if _DEBUG
-			eprintf("Found\n");
-#endif
-			return fp;
-		}
-
-		tocLocalOffset += toc->tocEntryLength;
-		toc = (TOC*)&sector.data[tocLocalOffset];
+		dirSector = toc.sectorPosition[0];
+		dirSize = toc.fileSize[0];
+		name += len + 1;
 	}
 
-	return NULL;
+	memcpy(fp->name, name, len < (int)sizeof(fp->name) ? len : sizeof(fp->name) - 1);
+	fp->size = toc.fileSize[0];
+	CdIntToPos(toc.sectorPosition[0], &fp->pos);
+
+#if _DEBUG
+	eprintf("Found\n");
+#endif
+	return fp;
 }
 
 int CdReadFile(char* file, u_long* addr, int nbyte)
@@ -336,30 +375,21 @@ int CdControl(u_char com, u_char * param, u_char * result)
 	switch (com)
 	{
 	case CdlSetloc:
-		vfseek(&g_imageFile, CdPosToInt(cd)*g_cdSectorSize, SEEK_SET);
+		g_cdHeadSector = CdPosToInt(cd);
 		break;
 	case CdlReadS:
-	{
-		unsigned int filePos = vftell(&g_imageFile);
-		
-		CdlLOC currentLoc;
-		CdIntToPos(filePos, &currentLoc);
-		
-		vfseek(&g_imageFile, CdPosToInt(cd) * g_cdSectorSize, SEEK_SET);
-		
-		g_cdCurrentSector = CdPosToInt(cd);
-		
-		if (cd->sector != currentLoc.sector)
-			return 1;
+		if (cd)
+			g_cdHeadSector = CdPosToInt(cd);
 
+		g_cdCurrentSector = g_cdHeadSector;
 		break;
-	}
 	default:
 		eprinterr("Unhandled command 0x%02X!\n", com);
 		break;
 	}
 
-	return 0;
+	// the command was issued
+	return 1;
 }
 
 int CdControlB(u_char com, u_char* param, u_char* result)
@@ -376,7 +406,7 @@ int CdControlB(u_char com, u_char* param, u_char* result)
 	case CdlSetloc:
 	{
 		CdlLOC* cd = (CdlLOC*)param;
-		vfseek(&g_imageFile, CdPosToInt(cd) * g_cdSectorSize, SEEK_SET);
+		g_cdHeadSector = CdPosToInt(cd);
 		readMode = RM_DATA;
 		ret = 1;
 		break;
@@ -421,7 +451,7 @@ int CdControlF(u_char com, u_char * param)
 		case CdlSetloc:
 		{
 			CdlLOC* cd = (CdlLOC*)param;
-			vfseek(&g_imageFile, CdPosToInt(cd) * g_cdSectorSize, SEEK_SET);
+			g_cdHeadSector = CdPosToInt(cd);
 			break;
 		}
 		case CdlSetfilter:
@@ -480,6 +510,10 @@ int CdRead(int sectors, u_long* buf, int mode)
 			g_cdComQueue[i].p = (unsigned char*)buf;
 			g_cdComQueue[i].processed = 0;
 			g_cdComQueue[i].count = sectors;
+			g_cdComQueue[i].sector = g_cdHeadSector;
+
+			// from where CdlSetloc put the head, which moves past them
+			g_cdHeadSector += sectors;
 
 			ret = 1;
 			break;
@@ -502,23 +536,22 @@ int CdReadSync(int mode, u_char* result)
 		{
 			do
 			{
+				Sector sector;
+
+				if (!CD_ReadSector(g_cdComQueue[i].sector++, &sector))
+					memset(&sector, 0, sizeof(sector));		// past the end of the disc
+
 				if (readMode == RM_DATA)
 				{
-					Sector sector;
-
-					vfread(&sector, sizeof(Sector), 1, &g_imageFile);
-
 					memcpy(g_cdComQueue[i].p, &sector.data[0], sizeof(sector.data));
 					g_cdComQueue[i].p += sizeof(sector.data);
 				}
 				else if (readMode == RM_XA_AUDIO)
 				{
-					AudioSector sector;
+					AudioSector* audio = (AudioSector*)&sector;
 
-					vfread(&sector, sizeof(AudioSector), 1, &g_imageFile);
-
-					memcpy(g_cdComQueue[i].p, &sector.data[0], sizeof(sector.data));
-					g_cdComQueue[i].p += sizeof(sector.data);
+					memcpy(g_cdComQueue[i].p, &audio->data[0], sizeof(audio->data));
+					g_cdComQueue[i].p += sizeof(audio->data);
 				}
 				else
 				{
@@ -601,11 +634,17 @@ int CdSync(int mode, u_char * result)
 
 int OpenBinaryImageFile()
 {
-	// already open?
-	// TODO: it has to be closed
-	// FIXME: what if Psy-X users want to swap CDs?
-	//if (g_UseCDImage)
-	//	return 0;
+	static const u_char sync[12] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+	u_char head[12];
+
+	// already open: CdInit is called again (each program of a game calls it)
+	if (PsyX_IsCDImageInit() && g_cdNumFrames > 0)
+		return 1;
+
+#ifndef __EMSCRIPTEN__
+	if (!g_cdImageMutex)
+		g_cdImageMutex = SDL_CreateMutex();
+#endif
 
 	if (!g_imageFile.basePtr)
 	{
@@ -621,22 +660,31 @@ int OpenBinaryImageFile()
 
 	vfseek(&g_imageFile, 0, SEEK_END);
 	unsigned int binFileLength = vftell(&g_imageFile);
-	g_cdNumFrames = binFileLength / g_cdSectorSize;
 
-	assert(g_cdNumFrames != 0);
+	// a raw image's sectors start with the sync pattern; an .iso's with data
+	if (g_cdSectorSize == 0)
+	{
+		vfseek(&g_imageFile, 0, SEEK_SET);
+
+		if (binFileLength >= sizeof(head) && vfread(head, sizeof(head), 1, &g_imageFile) == 1 &&
+			!memcmp(head, sync, sizeof(sync)))
+			g_cdSectorSize = CD_SECTOR_SIZE_MODE2;
+		else
+			g_cdSectorSize = CD_SECTOR_SIZE;
+	}
+
+	g_cdNumFrames = binFileLength / g_cdSectorSize;
 
 	vfseek(&g_imageFile, 0, SEEK_SET);
 
+	if (g_cdNumFrames == 0)
+	{
+		eprinterr("CD image '%s' is empty.\n", g_cdImageBinaryFileName);
+		return 0;
+	}
+
 	eprintinfo("Using '%s' image, sector size: %d, frames: %d\n", g_cdImageBinaryFileName, g_cdSectorSize, g_cdNumFrames);
 
-	/*{
-	 *
-		Sector sector;
-		fseek(g_imageFp, CD_ROOT_DIRECTORY_SECTOR * g_cdSectorSize, SEEK_SET);
-		fread(&sector, sizeof(Sector), 1, g_imageFp);
-		DumpFiles_r(&sector, "");
-	}*/
-	
 	return 1;
 }
 
@@ -645,10 +693,7 @@ int OpenBinaryImageFile()
 int ParseCueSheet()
 {
 	if(g_imageFile.basePtr || strlen(g_cdImageBinaryFileName))
-	{
-		OpenBinaryImageFile();
-		return 1;
-	}
+		return OpenBinaryImageFile();
 	
 	int cdMode;
 	char* binFileName = NULL;
@@ -849,6 +894,7 @@ SDL_mutex* g_cdSpoolerMutex = NULL;
 #endif // __EMSCRIPTEN__
 
 volatile int g_cdSpoolerSeekCmd = 0;
+int g_cdSpoolerSector = 0;		// the sector the spooler reads next
 
 //-----------------------------------------------------
 // copies read sector data to addr
@@ -909,7 +955,7 @@ int _eCdSpoolerFunc()
 			eprintinfo("CD: 'CdlReadS' at %d\n", sector);
 
 			// seek
-			vfseek(&g_imageFile, sector * g_cdSectorSize, SEEK_SET);
+			g_cdSpoolerSector = sector;
 			g_cdSpoolerSeekCmd = 0;
 		}
 	}
@@ -921,7 +967,7 @@ int _eCdSpoolerFunc()
 
 	// clear sector before proceed
 	memset(&g_cdSectorData, 0, sizeof(g_cdSectorData));
-	vfread(&g_cdSectorData, sizeof(Sector), 1, &g_imageFile);
+	CD_ReadSector(g_cdSpoolerSector++, &g_cdSectorData);
 
 	g_isCdSectorDataRead = 0;
 
@@ -1082,23 +1128,15 @@ static int		g_stHeld = 0;		// frames handed out and not freed yet
 // reads one sector's 2048 bytes of data; 0 past the end of the image
 static int St_ReadSector(int sector, u_char* data, int* submode)
 {
-	if (sector < 0 || sector >= g_cdNumFrames)
+	Sector s;
+
+	if (!CD_ReadSector(sector, &s))
 		return 0;
 
-	vfseek(&g_imageFile, sector * g_cdSectorSize, SEEK_SET);
-
-	if (g_cdSectorSize == CD_SECTOR_SIZE)
-	{
-		// a 2048-byte image keeps no sub-header: every sector is data
-		vfread(data, CD_SECTOR_SIZE, 1, &g_imageFile);
-		*submode = 0;
-		return 1;
-	}
-
-	Sector s;
-	vfread(&s, sizeof(Sector), 1, &g_imageFile);
 	memcpy(data, s.data, CD_SECTOR_SIZE);
-	*submode = s.subHead[2];
+
+	// a 2048-byte image keeps no sub-header: every sector is data
+	*submode = g_cdSectorSize == CD_SECTOR_SIZE ? 0 : s.subHead[2];
 
 	return 1;
 }
@@ -1145,7 +1183,7 @@ int CdRead2(int mode)
 		return 0;
 
 	// from where CdlSetloc put the head
-	g_stSector = vftell(&g_imageFile) / g_cdSectorSize;
+	g_stSector = g_cdHeadSector;
 	St_Reset();
 
 	return 1;
