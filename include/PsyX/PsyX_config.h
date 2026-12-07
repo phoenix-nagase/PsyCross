@@ -1,8 +1,9 @@
 #ifndef PSYX_CONFIG_H
 #define PSYX_CONFIG_H
 
-// Uses 32 bit pointers on P_TAG and other primitives
-// When turned off also disables PGXP
+// Primitives and ordering table entries start with a host pointer, a length and a PGXP index.
+// When turned off they have the console's layout, a tag of one word (see nextPrim in libgpu.h),
+// for games that build their tags and packets by size and offset; that also disables PGXP
 
 #ifndef USE_EXTENDED_PRIM_POINTERS
 #define USE_EXTENDED_PRIM_POINTERS 1

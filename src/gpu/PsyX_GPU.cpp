@@ -795,6 +795,7 @@ void DrawAllSplits()
 
 // forward declarations
 int ParsePrimitive(P_TAG* polyTag);
+static int ProcessDrawEnvCode(const u_int code);
 
 void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 {
@@ -832,11 +833,46 @@ void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 				uintptr_t currentPacket = basePacket;
 				const uintptr_t endPacket = basePacket + (tagLength + P_LEN) * sizeof(u_int);
 				int primLength = 0;
+#if USE_EXTENDED_PRIM_POINTERS
 				while (currentPacket < endPacket)
 				{
 					primLength = ParsePrimitive(reinterpret_cast<P_TAG*>(currentPacket));
 					currentPacket += (primLength + P_LEN) * sizeof(u_int);
 				}
+#else
+				// the console's packet: the words after the tag are GPU commands, one after another.
+				// A command is parsed as a primitive whose tag is the word before it;
+				// a zero word is a NOP (the tag of a primitive merged by MargePrim is one)
+				while (currentPacket + sizeof(u_int) < endPacket)
+				{
+					const u_int code = reinterpret_cast<u_int*>(currentPacket)[1];
+					const int words = (endPacket - currentPacket) / sizeof(u_int) - 1;
+
+					if (code == 0)
+						primLength = 1;
+					else if ((code >> 24) == 0xA0)
+					{
+						// DR_LOAD: the image data is the rest of the packet
+						ParsePrimitive(reinterpret_cast<P_TAG*>(currentPacket));
+						primLength = words;
+					}
+					else if ((code >> 24) >= 0xE1 && (code >> 24) <= 0xE6)
+						primLength = ProcessDrawEnvCode(code);
+					else
+						primLength = ParsePrimitive(reinterpret_cast<P_TAG*>(currentPacket));
+
+					if (primLength == 0 || primLength > words)
+					{
+						// unknown command, or one longer than its packet: drop the rest
+						eprinterr("command %08x (%d words) in a packet with %d left\n", code, primLength, words);
+						currentPacket = endPacket - sizeof(u_int);
+						break;
+					}
+
+					currentPacket += primLength * sizeof(u_int);
+				}
+				currentPacket += sizeof(u_int);
+#endif
 
 				if (currentPacket != endPacket)
 				{
@@ -1431,13 +1467,11 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 	return 0;
 }
 
-static int ProcessDrawEnv(P_TAG* polyTag)
+// Processes one draw environment command
+// returns 1, or 0 when the word is not one
+static int ProcessDrawEnvCode(const u_int code)
 {
-	const u_int* codePtr = (u_int*)&polyTag->pad0;
-	int processedLongs = 0;
-	for (int i = 0; i < polyTag->len; ++i)
 	{
-		const u_int code = codePtr[i];
 		const int primSubType = code >> 24 & 0x0F;
 
 		switch (primSubType)
@@ -1497,8 +1531,21 @@ static int ProcessDrawEnv(P_TAG* polyTag)
 				break;
 
 			// proceed to next primitive tag
-			return processedLongs;
+			return 0;
 		}
+	}
+
+	return 1;
+}
+
+static int ProcessDrawEnv(P_TAG* polyTag)
+{
+	const u_int* codePtr = (u_int*)&polyTag->pad0;
+	int processedLongs = 0;
+	for (int i = 0; i < polyTag->len; ++i)
+	{
+		if (!ProcessDrawEnvCode(codePtr[i]))
+			break;
 		++processedLongs;
 	}
 

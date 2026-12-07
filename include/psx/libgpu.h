@@ -191,10 +191,14 @@ extern	int (*GPU_printf)(const char *fmt, ...);
 
 #else
 
+/* The console's tag: the low 24 bits of the next primitive's address. The
+ * next primitive is the address with those bits that is nearest this one
+ * (within 8 MB of it either way), whatever the size of a pointer. */
 #define isendprim(p) 		((((P_TAG *)(p))->addr)==0xffffff)
-#define nextPrim(p)  		(void *)((((P_TAG *)(p))->addr))
+#define nextPrim(p)  		(void *)((uintptr_t)(p) + \
+				((((P_TAG *)(p))->addr - (uintptr_t)(p) + 0x800000) & 0xffffff) - 0x800000)
 
-#define setaddr(p, _addr)	(((P_TAG *)(p))->addr = (u_int)((u_int*)_addr))
+#define setaddr(p, _addr)	(((P_TAG *)(p))->addr = (u_int)(uintptr_t)(_addr))
 #define getaddr(p)   		(u_int)(((P_TAG *)(p))->addr)
 
 #endif
@@ -364,7 +368,7 @@ typedef RECT16 RECT;
 
 #define DECLARE_P_ADDR_PTAG DECLARE_P_ADDR
 
-#else // just don't use that, okay... it's just for reference
+#else // the console's layout: one word, the next primitive's address (24 bits) and the length
 
 #define DECLARE_P_ADDR_PTAG \
 	unsigned addr : 24; \
