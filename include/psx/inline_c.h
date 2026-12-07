@@ -125,9 +125,9 @@ extern int doCOP2(int op);
 
 // mtc2 12,13,14
 #define gte_ldsxy3( r0, r1, r2 )\
-	{	MTC2(*(uint*)(r0), 12);			\
-		MTC2(*(uint*)(r2), 14);			\
-		MTC2(*(uint*)(r1), 13);	}
+	{	MTC2((uint)(r0), 12);			\
+		MTC2((uint)(r2), 14);			\
+		MTC2((uint)(r1), 13);	}
 
 // mtc2 12,13,14
 #define gte_ldsxy3c( r0 ) \
