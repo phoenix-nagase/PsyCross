@@ -109,6 +109,8 @@ void emIntrCallback(void* userData)
 
 	while (diff--)
 	{
+		PsyX_CD_Interrupts();
+
 		if (vsync_callback)
 			vsync_callback();
 
@@ -182,6 +184,9 @@ int intrThreadMain(void* data)
 			if (now >= nextVbl)
 			{
 				SDL_LockMutex(g_intrMutex);
+
+				// the CD drive's interrupts, then the vblank's
+				PsyX_CD_Interrupts();
 
 				if (vsync_callback)
 					vsync_callback();

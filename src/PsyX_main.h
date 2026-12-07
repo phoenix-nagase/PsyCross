@@ -17,6 +17,9 @@ extern int g_activeKeyboardControllers;
 extern int PsyX_Sys_GetVBlankCount();
 extern int PsyX_Sys_SetVMode(int mode);
 
+// the CD drive's interrupts that are due (LIBCD.C), from the vblank interrupt
+extern void PsyX_CD_Interrupts(void);
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
 #endif

@@ -1,5 +1,7 @@
 #include "psx/libcd.h"
 
+#include "psx/libetc.h"
+
 #include "../PsyX_main.h"
 #include "../iso9660.h"
 
@@ -8,6 +10,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <stddef.h>
 
 #ifdef _WIN32
 #include <direct.h>
@@ -234,12 +237,13 @@ void PsyX_CDFS_Init_Mem(const u_int* data, int size, int track /*= 0*/, int sect
 
 typedef void(*CdlDataCB)(void);
 
-void _eCdGetSector(char* dest, int count);
 CdlDataCB _eCdDataCallback(CdlDataCB cb);
 CdlCB _eCdReadyCallback(CdlCB cb);
 
 void _eCdControlF_ReadS(int sector);
 void _eCdControlF_Pause();
+
+static void CD_ResetDrive();
 
 //----------------------------------------------------------
 
@@ -385,134 +389,6 @@ CdlLOC* CdIntToPos(int i, CdlLOC* p)
 	return p;
 }
 
-int CdControl(u_char com, u_char * param, u_char * result)
-{
-	CdlLOC* cd = (CdlLOC*)param;
-
-	g_CD_com = com;
-
-	if (!PsyX_CD_CheckImageAvailable())
-		return 0;
-
-	switch (com)
-	{
-	case CdlSetloc:
-		g_cdHeadSector = CdPosToInt(cd);
-		break;
-	case CdlReadS:
-		if (cd)
-			g_cdHeadSector = CdPosToInt(cd);
-
-		g_cdCurrentSector = g_cdHeadSector;
-		break;
-	default:
-		eprinterr("Unhandled command 0x%02X!\n", com);
-		break;
-	}
-
-	// the command was issued
-	return 1;
-}
-
-int CdControlB(u_char com, u_char* param, u_char* result)
-{
-	int ret;
-
-	if (!PsyX_CD_CheckImageAvailable())
-		return 0;
-
-	ret = 0;
-
-	switch (com)
-	{
-	case CdlSetloc:
-	{
-		CdlLOC* cd = (CdlLOC*)param;
-		g_cdHeadSector = CdPosToInt(cd);
-		readMode = RM_DATA;
-		ret = 1;
-		break;
-	}
-	case CdlSetfilter:
-	{
-		CdlFILTER* cdf = (CdlFILTER*)param;
-		// TODO: set channel. Primarily used for CDDA/XA
-		break;
-	}
-	case CdlSetmode:
-	{
-		// TODO: CdlModeSize0 and CdlModeSize1 can change things
-
-		eprinterr("Unimplemented 'CdlSetmode'!\n");
-
-		ret = 1;
-		break;
-	}
-	default:
-		eprinterr("Unhandled command 0x%02X!\n", com);
-		break;
-	}
-
-	if(ret)
-		g_CD_com = com;
-
-	return ret;
-}
-
-int CdControlF(u_char com, u_char * param)
-{
-	// TODO: CdControlF() waits for the previous command to complete execution before issuing the new command
-	
-	g_CD_com = com;
-
-	if (!PsyX_CD_CheckImageAvailable())
-		return 0;
-
-	switch (com)
-	{
-		case CdlSetloc:
-		{
-			CdlLOC* cd = (CdlLOC*)param;
-			g_cdHeadSector = CdPosToInt(cd);
-			break;
-		}
-		case CdlSetfilter:
-		{
-			CdlFILTER* cdf = (CdlFILTER*)param;
-			
-			// TODO: set channel. Primarily used for CDDA/XA
-			
-			break;
-		}
-		case CdlGetlocP:
-		{
-			readMode = RM_XA_AUDIO;
-			break;
-		}
-		case CdlReadS:
-		{
-			// start reading sectors
-			CdlLOC* cd = (CdlLOC*)param;
-			_eCdControlF_ReadS(CdPosToInt(cd));
-			
-			break;
-		}
-		case CdlPause:
-		{
-			// pause thread
-			_eCdControlF_Pause();
-			break;
-		}
-		default:
-		{
-			eprinterr("Unhandled command 0x%02X!\n", com);
-			break;
-		}
-	}
-
-	return 0;
-}
-
 int CdPosToInt(CdlLOC* p)
 {
 	return (75 * (60 * DECODE_BCD(p->minute) + DECODE_BCD(p->second))) + DECODE_BCD(p->sector) - 150;
@@ -605,53 +481,6 @@ int CdSetDebug(int level)
 	int lastLevel = CD_Debug;
 	CD_Debug = level;
 	return lastLevel;
-}
-
-int CdSync(int mode, u_char * result)
-{
-	CdlLOC locP;
-	CdlLOC* loc = (CdlLOC*)result;
-
-	switch (mode)
-	{
-	case 0:
-		PSYX_UNIMPLEMENTED();
-		assert(0);
-		break;
-	case 1:
-
-		switch (CdLastCom())
-		{
-		case CdlGetlocP:
-			
-			CdIntToPos(g_cdCurrentSector+=20, &locP);
-			result[0] = g_cdCurrentTrack;
-			result[1] = 1;//index, usually 1
-			result[2] = locP.minute;
-			result[3] = locP.second;
-			result[4] = locP.sector;
-			result[5] = locP.minute + ENCODE_BCD(g_cdNumFrames);
-			result[6] = locP.second + ENCODE_BCD(g_cdNumFrames);
-			result[7] = locP.sector + ENCODE_BCD(g_cdNumFrames);
-			
-			//Dirty, for now read the audio data
-			if (readMode == RM_XA_AUDIO)
-			{
-				char xaAudioData[2336];
-				CdRead(1, (u_long*)&xaAudioData[0], CdlReadS);
-				CdReadSync(CdlReadS, NULL);
-
-				//Sector should be read now
-				xaAudioData[0] = 0;
-			}
-
-			break;
-		}
-		return CdlComplete;
-		break;
-	}
-
-	return 0;
 }
 
 int OpenBinaryImageFile()
@@ -862,6 +691,8 @@ int CdInit(void)
 {
 	g_cdCurrentSector = 0;
 
+	CD_ResetDrive();
+
 	if(g_UseCDImage)
 	{
 		//Read the cue sheet and obtain properties from it.
@@ -885,12 +716,6 @@ int CdLastCom(void)
 	return g_CD_com;
 }
 
-int CdGetSector(void *madr, int size)
-{
-	_eCdGetSector((char*)madr, size);
-	return 1;
-}
-
 CdlCB CdReadyCallback(CdlCB func)
 {
 	return _eCdReadyCallback(func);
@@ -910,16 +735,6 @@ int CdDiskReady(int mode)
 void CdFlush(void)
 {
 	// the SDK's clears the drive's pending interrupts; commands here complete at once
-}
-
-int CdReady(int mode, u_char* result)
-{
-	// the sectors of a CdlReadS reach the CdReadyCallback as they are read, so none
-	// waits here: give the drive's status, and data ready only to a caller that waits
-	if (result)
-		result[0] = CdlStatStandby | (g_cdReadDoneFlag ? 0 : CdlStatRead);
-
-	return mode == 0 ? CdlDataReady : CdlNoIntr;
 }
 
 CdlATV g_cdMixVolume = { 0x80, 0x00, 0x80, 0x00 };
@@ -957,21 +772,15 @@ SDL_mutex* g_cdSpoolerMutex = NULL;
 #endif // __EMSCRIPTEN__
 
 volatile int g_cdSpoolerSeekCmd = 0;
-int g_cdSpoolerSector = 0;		// the sector the spooler reads next
+int g_cdSectorGet = 0;			// where CdGetSector goes on in g_cdSectorData
+u_char g_cdMode = 0;			// CdlSetmode's
 
-//-----------------------------------------------------
-// copies read sector data to addr
-//-----------------------------------------------------
-void _eCdGetSector(char* dest, int count)
+// where a sector's bytes start for CdGetSector: the header with CdlModeSize1, the data without
+static int CD_SectorStart()
 {
-	count *= 4;
-
-	assert(count <= SECTOR_SIZE * 4);
-	assert(dest);
-
-	memcpy(dest, g_cdSectorData.data, count);
-	g_isCdSectorDataRead = 1;
+	return (g_cdMode & CdlModeSize1) ? offsetof(Sector, addr) : offsetof(Sector, data);
 }
+int g_cdSpoolerSector = 0;		// the sector the spooler reads next
 
 CdlDataCB _eCdDataCallback(CdlDataCB cb)
 {
@@ -1033,6 +842,7 @@ int _eCdSpoolerFunc()
 	CD_ReadSector(g_cdSpoolerSector++, &g_cdSectorData);
 
 	g_isCdSectorDataRead = 0;
+	g_cdSectorGet = CD_SectorStart();
 
 	if (readyCb)
 	{
@@ -1147,6 +957,428 @@ void _eCdControlF_Pause()
 	g_cdSpoolerSeekCmd = -1;
 }
 
+//--------------------------------------------------------------------------------
+// The drive. CdControlF issues a command and returns: the command completes
+// later, as the drive's interrupt, which PsyX_CD_Interrupts delivers from the
+// vblank interrupt (one command an interrupt) to the CdSyncCallback. While
+// CdlReadN reads, the sectors due at the drive's speed (75 a second, 150 at
+// double speed) then go to the CdReadyCallback, which takes them with
+// CdGetSector. CdControl and CdControlB complete their command before they
+// return, without the callback. CdlReadS keeps its spooler (above).
+
+#define CD_PENDING_MAX	16
+
+typedef struct
+{
+	u_char com;
+	u_char param[4];
+	u_char hasParam;
+} CdCommand;
+
+static CdCommand	g_cdPending[CD_PENDING_MAX];	// issued by CdControlF, not complete yet
+static volatile int	g_cdPendingCount = 0;
+static CdlCB		g_syncCallback = NULL;
+static volatile int	g_cdReadN = 0;		// CdlReadN is reading
+static int			g_cdReadCredit = 0;	// sectors due, in 1/(vblanks a second) units
+static volatile int	g_cdReadySectors = 0;	// sectors read since CdReady last looked
+static u_char		g_cdSyncResult[8];
+static u_char		g_cdReadyResult[8];
+
+#ifndef __EMSCRIPTEN__
+static SDL_mutex* g_cdDriveMutex = NULL;
+#define CD_LOCK_DRIVE()		SDL_LockMutex(g_cdDriveMutex)	// SDL's mutexes are recursive: callbacks issue commands
+#define CD_UNLOCK_DRIVE()	SDL_UnlockMutex(g_cdDriveMutex)
+#else
+#define CD_LOCK_DRIVE()
+#define CD_UNLOCK_DRIVE()
+#endif
+
+// the drive's status byte
+static u_char CD_Status()
+{
+	u_char status = CdlStatStandby;
+
+	if (g_cdReadN || !g_cdReadDoneFlag)
+		status |= CdlStatRead;
+
+	return status;
+}
+
+// the bytes of a command's parameter
+static int CD_ParamSize(u_char com)
+{
+	switch (com)
+	{
+	case CdlSetloc:
+	case CdlReadN:
+	case CdlReadS:
+	case CdlSeekL:
+	case CdlSeekP:
+		return 3;
+	case CdlSetfilter:
+		return 2;
+	case CdlSetmode:
+	case CdlPlay:
+	case CdlGetTD:
+		return 1;
+	}
+
+	return 0;
+}
+
+// what a command does, its result in `result` (8 bytes); `issued`: CdControlF is
+// issuing it now (position and mode, which the SDK keeps when it sends them, are
+// set then), else it completes now
+static void CD_Command(u_char com, u_char* param, u_char* result, int issued)
+{
+	memset(result, 0, 8);
+
+	switch (com)
+	{
+	case CdlSetloc:
+		if (issued)
+			g_cdHeadSector = CdPosToInt((CdlLOC*)param);
+		break;
+	case CdlSetmode:
+		if (issued)
+			g_cdMode = param[0];
+		break;
+	case CdlReadN:
+		if (issued)
+		{
+			if (param)
+				g_cdHeadSector = CdPosToInt((CdlLOC*)param);
+		}
+		else
+		{
+			g_cdReadN = 1;
+			g_cdReadCredit = 0;
+		}
+		break;
+	case CdlReadS:
+		// the spooler reads (CdControlF), or the next CdRead (CdControl)
+		if (issued && param)
+			g_cdHeadSector = CdPosToInt((CdlLOC*)param);
+		g_cdCurrentSector = g_cdHeadSector;
+		break;
+	case CdlPause:
+	case CdlStop:
+		g_cdReadN = 0;
+		break;
+	case CdlGetlocP:
+		readMode = RM_XA_AUDIO;
+		break;
+	case CdlGetTN:
+		// one track
+		result[1] = ENCODE_BCD(1);
+		result[2] = ENCODE_BCD(g_cdCurrentTrack);
+		break;
+	case CdlNop:
+	case CdlSetfilter:	// TODO: XA channel, for when XA audio plays
+	case CdlSeekL:
+	case CdlSeekP:
+	case CdlStandby:
+	case CdlMute:
+	case CdlDemute:
+		break;
+	default:
+		if (issued)
+			eprinterr("Unhandled command 0x%02X!\n", com);
+		break;
+	}
+
+	result[0] = CD_Status();
+}
+
+// CdControl and CdControlB: the command completes before they return
+static int CD_ControlNow(u_char com, u_char* param, u_char* result)
+{
+	u_char res[8];
+
+	g_CD_com = com;
+
+	if (!PsyX_CD_CheckImageAvailable())
+		return 0;
+
+	if (CD_ParamSize(com) && !param && com != CdlReadN && com != CdlReadS)
+		return 0;
+
+	CD_LOCK_DRIVE();
+	CD_Command(com, param, res, 1);
+	CD_Command(com, param, res, 0);
+	CD_UNLOCK_DRIVE();
+
+	if (result)
+		memcpy(result, res, com == CdlGetlocL || com == CdlGetlocP ? 8 : 1 + (com == CdlGetTN || com == CdlGetTD) * 2);
+
+	return 1;
+}
+
+int CdControl(u_char com, u_char * param, u_char * result)
+{
+	return CD_ControlNow(com, param, result);
+}
+
+int CdControlB(u_char com, u_char* param, u_char* result)
+{
+	if (com == CdlSetloc)
+		readMode = RM_DATA;
+
+	return CD_ControlNow(com, param, result);
+}
+
+int CdControlF(u_char com, u_char * param)
+{
+	CdCommand* cmd;
+
+	g_CD_com = com;
+
+	if (!PsyX_CD_CheckImageAvailable())
+		return 0;
+
+	if (CD_ParamSize(com) && !param && com != CdlReadN && com != CdlReadS)
+		return 0;
+
+	// the spooler starts and stops at once, as before
+	if (com == CdlReadS)
+		_eCdControlF_ReadS(param ? CdPosToInt((CdlLOC*)param) : g_cdHeadSector);
+	else if (com == CdlPause)
+		_eCdControlF_Pause();
+
+	CD_LOCK_DRIVE();
+
+	if (g_cdPendingCount >= CD_PENDING_MAX)
+	{
+		CD_UNLOCK_DRIVE();
+		eprinterr("too many commands pending\n");
+		return 0;
+	}
+
+	cmd = &g_cdPending[g_cdPendingCount];
+	cmd->com = com;
+	cmd->hasParam = param != NULL;
+
+	if (param)
+		memcpy(cmd->param, param, CD_ParamSize(com));
+
+	CD_Command(com, param, g_cdSyncResult, 1);
+
+	g_cdPendingCount++;
+
+	CD_UNLOCK_DRIVE();
+
+	return 1;
+}
+
+// Delivers the drive's interrupts that are due, once a vblank: the next command
+// issued by CdControlF completes, to the CdSyncCallback; or, while CdlReadN reads
+// and no command waits, the sectors due go to the CdReadyCallback.
+void PsyX_CD_Interrupts(void)
+{
+	CdlCB cb;
+
+	if (!PsyX_IsCDImageInit())
+		return;
+
+	CD_LOCK_DRIVE();
+
+	if (g_cdPendingCount > 0)
+	{
+		CdCommand cmd = g_cdPending[0];
+
+		g_cdPendingCount--;
+		memmove(&g_cdPending[0], &g_cdPending[1], g_cdPendingCount * sizeof(CdCommand));
+
+		CD_Command(cmd.com, cmd.hasParam ? cmd.param : NULL, g_cdSyncResult, 0);
+
+		cb = g_syncCallback;
+
+		if (cb)
+			cb(CdlComplete, g_cdSyncResult);
+	}
+	else if (g_cdReadN)
+	{
+		const int vblanks = g_vmode == MODE_PAL ? 50 : 60;
+
+		g_cdReadCredit += (g_cdMode & CdlModeSpeed) ? 150 : 75;
+
+		while (g_cdReadN && g_cdPendingCount == 0 && g_cdReadCredit >= vblanks)
+		{
+			g_cdReadCredit -= vblanks;
+
+			if (!CD_ReadSector(g_cdHeadSector, &g_cdSectorData))
+			{
+				// the end of the disc
+				g_cdReadN = 0;
+				g_cdReadySectors++;
+
+				cb = g_readyCallback;
+				g_cdReadyResult[0] = CD_Status();
+
+				if (cb)
+					cb(CdlDataEnd, g_cdReadyResult);
+				break;
+			}
+
+			g_cdHeadSector++;
+			g_cdReadySectors++;
+
+			// TODO: XA audio in real-time mode goes to the sound, not to the CPU
+			if ((g_cdMode & CdlModeRT) && (g_cdSectorData.subHead[2] & 0x04))
+				continue;
+
+			g_cdSectorGet = CD_SectorStart();
+			g_isCdSectorDataRead = 0;
+
+			cb = g_readyCallback;
+			g_cdReadyResult[0] = CD_Status();
+
+			if (cb)
+			{
+				cb(CdlDataReady, g_cdReadyResult);
+
+				if (g_isCdSectorDataRead && g_dataCallback)
+					g_dataCallback();
+			}
+		}
+	}
+
+	CD_UNLOCK_DRIVE();
+}
+
+// resets the drive, as CdInit does
+static void CD_ResetDrive()
+{
+#ifndef __EMSCRIPTEN__
+	if (!g_cdDriveMutex)
+		g_cdDriveMutex = SDL_CreateMutex();
+#endif
+
+	CD_LOCK_DRIVE();
+	g_cdPendingCount = 0;
+	g_cdReadN = 0;
+	g_cdReadySectors = 0;
+	g_cdMode = 0;
+	g_syncCallback = NULL;
+	g_readyCallback = NULL;
+	CD_UNLOCK_DRIVE();
+}
+
+int CdSync(int mode, u_char * result)
+{
+	CdlLOC locP;
+
+	if (mode == 0)
+	{
+		// wait for the commands CdControlF issued
+		while (g_cdPendingCount > 0)
+		{
+#ifdef __EMSCRIPTEN__
+			emscripten_sleep(1);
+#else
+			SDL_Delay(1);
+#endif
+		}
+	}
+	else if (CdLastCom() == CdlGetlocP && result)
+	{
+		CdIntToPos(g_cdCurrentSector+=20, &locP);
+		result[0] = g_cdCurrentTrack;
+		result[1] = 1;//index, usually 1
+		result[2] = locP.minute;
+		result[3] = locP.second;
+		result[4] = locP.sector;
+		result[5] = locP.minute + ENCODE_BCD(g_cdNumFrames);
+		result[6] = locP.second + ENCODE_BCD(g_cdNumFrames);
+		result[7] = locP.sector + ENCODE_BCD(g_cdNumFrames);
+
+		//Dirty, for now read the audio data
+		if (readMode == RM_XA_AUDIO)
+		{
+			char xaAudioData[2336];
+			CdRead(1, (u_long*)&xaAudioData[0], CdlReadS);
+			CdReadSync(CdlReadS, NULL);
+
+			//Sector should be read now
+			xaAudioData[0] = 0;
+		}
+
+		return CdlComplete;
+	}
+
+	if (g_cdPendingCount > 0)
+		return CdlNoIntr;
+
+	if (result)
+		result[0] = CD_Status();
+
+	return CdlComplete;
+}
+
+int CdReady(int mode, u_char* result)
+{
+	int ready;
+
+	// mode 0 waits for a sector while the drive reads
+	if (mode == 0)
+	{
+		while (g_cdReadN && g_cdReadySectors == 0)
+		{
+#ifdef __EMSCRIPTEN__
+			emscripten_sleep(1);
+#else
+			SDL_Delay(1);
+#endif
+		}
+	}
+
+	if (result)
+		result[0] = CD_Status();
+
+	// the sectors of a CdlReadS reach the CdReadyCallback as they are read, so none
+	// waits for it here
+	if (mode == 0 && !g_cdReadN)
+		return CdlDataReady;
+
+	CD_LOCK_DRIVE();
+	ready = g_cdReadySectors > 0;
+	g_cdReadySectors = 0;
+	CD_UNLOCK_DRIVE();
+
+	return ready ? CdlDataReady : CdlNoIntr;
+}
+
+// copies `size` words of the sector the drive read last, on from where the last
+// call stopped: with CdlModeSize1 from its header, else from its data
+int CdGetSector(void *madr, int size)
+{
+	int bytes = size * 4;
+
+	if (bytes > (int)sizeof(Sector) - g_cdSectorGet)
+		bytes = (int)sizeof(Sector) - g_cdSectorGet;
+
+	if (bytes > 0)
+	{
+		memcpy(madr, (u_char*)&g_cdSectorData + g_cdSectorGet, bytes);
+		g_cdSectorGet += bytes;
+	}
+
+	g_isCdSectorDataRead = 1;
+	return 1;
+}
+
+CdlCB CdSyncCallback(CdlCB func)
+{
+	CdlCB old;
+
+	CD_LOCK_DRIVE();
+	old = g_syncCallback;
+	g_syncCallback = func;
+	CD_UNLOCK_DRIVE();
+
+	return old;
+}
+
 char* CdComstr(u_char com)
 {
 	PSYX_UNIMPLEMENTED();
@@ -1154,12 +1386,6 @@ char* CdComstr(u_char com)
 }
 
 CdlCB CdReadCallback(CdlCB func)
-{
-	PSYX_UNIMPLEMENTED();
-	return 0;
-}
-
-CdlCB CdSyncCallback(CdlCB func)
 {
 	PSYX_UNIMPLEMENTED();
 	return 0;
