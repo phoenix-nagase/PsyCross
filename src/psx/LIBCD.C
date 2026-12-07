@@ -193,8 +193,27 @@ static int IsCueSheetName(const char* name)
 		tolower((u_char)name[len - 1]) == 'e';
 }
 
+// closes the image opened before, so that CdInit opens the one named next
+static void CloseImage()
+{
+	CD_LOCK_IMAGE();
+
+	if (g_imageFile.fp)
+		fclose(g_imageFile.fp);
+
+	g_imageFile.fp = NULL;
+	g_imageFile.basePtr = g_imageFile.curPtr = NULL;
+	g_imageFile.size = 0;
+	g_cdNumFrames = 0;
+	g_cdSectorSize = 0;
+
+	CD_UNLOCK_IMAGE();
+}
+
 void PsyX_CDFS_Init(const char* imageFileName, int track /*= 0*/, int sectorSize /*= 0*/)
 {
+	CloseImage();
+
 	g_UseCDImage = 1;
 
 	// a cue sheet names the image, read by CdInit
@@ -218,9 +237,12 @@ void PsyX_CDFS_Init(const char* imageFileName, int track /*= 0*/, int sectorSize
 
 void PsyX_CDFS_Init_Mem(const u_int* data, int size, int track /*= 0*/, int sectorSize /*= 0*/)
 {
+	CloseImage();
+
 	g_UseCDImage = 1;
 
 	strcpy(g_cdImageBinaryFileName, "_MEMORY");
+	g_cdCueFileName[0] = 0;
 
 	g_imageFile.fp = NULL;
 	g_imageFile.basePtr = g_imageFile.curPtr = (u_char*)data;
