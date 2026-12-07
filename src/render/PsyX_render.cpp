@@ -1833,6 +1833,9 @@ void GR_BindVertexBuffer()
 #if USE_OPENGL
 	glBindVertexArray(g_glVertexArray[g_curVertexBuffer]);
 
+	// the array buffer is not part of the vertex array's state: the attributes and the data that follows go to this one's
+	glBindBuffer(GL_ARRAY_BUFFER, g_glVertexBuffer[g_curVertexBuffer]);
+
 	glEnableVertexAttribArray(a_position);
 	glEnableVertexAttribArray(a_texcoord);
 	glEnableVertexAttribArray(a_color);
