@@ -421,54 +421,49 @@ void MakeTexcoordRect(GrVertex* vertex, unsigned char* uv, short page, short clu
 {
 	assert(uv);
 
-	// sim overflow
-	if (int(uv[0]) + w > 255) w = 255 - uv[0];
-	if (int(uv[1]) + h > 255) h = 255 - uv[1];
+	// the far edge, at most the page's (a rectangle reaching past it wraps on the console, which is not done here);
+	// the page's edge itself, 256, is past what a vertex's byte holds: 255 there, and the last texel's width
+	// through tcx and tcy (in half texels), else the rectangle's last column or row is never drawn
+	int u1 = int(uv[0]) + w;
+	int v1 = int(uv[1]) + h;
+	char ex = 0, ey = 0;
+	if (u1 > TPAGE_WIDTH) u1 = TPAGE_WIDTH;
+	if (v1 > TPAGE_HEIGHT) v1 = TPAGE_HEIGHT;
+	if (u1 == TPAGE_WIDTH) { u1 = TPAGE_WIDTH - 1; ex = 2; }
+	if (v1 == TPAGE_HEIGHT) { v1 = TPAGE_HEIGHT - 1; ey = 2; }
+
+	// bilinear filtering samples half a texel in
+	const char e = g_cfg_bilinearFiltering ? -1 : 0;
 
 	const unsigned char bright = 2;
 	const unsigned char dither = 0;
 
 	vertex[0].u = uv[0];
 	vertex[0].v = uv[1];
-	vertex[0].bright = bright;
-	vertex[0].dither = dither;
-	vertex[0].page = page;
-	vertex[0].clut = clut;
+	vertex[0].tcx = e;
+	vertex[0].tcy = e;
 
 	vertex[1].u = uv[0];
-	vertex[1].v = uv[1] + h;
-	vertex[1].bright = bright;
-	vertex[1].dither = dither;
-	vertex[1].page = page;
-	vertex[1].clut = clut;
+	vertex[1].v = v1;
+	vertex[1].tcx = e;
+	vertex[1].tcy = e + ey;
 
-	vertex[2].u = uv[0] + w;
-	vertex[2].v = uv[1] + h;
-	vertex[2].bright = bright;
-	vertex[2].dither = dither;
-	vertex[2].page = page;
-	vertex[2].clut = clut;
+	vertex[2].u = u1;
+	vertex[2].v = v1;
+	vertex[2].tcx = e + ex;
+	vertex[2].tcy = e + ey;
 
-	vertex[3].u = uv[0] + w;
+	vertex[3].u = u1;
 	vertex[3].v = uv[1];
-	vertex[3].bright = bright;
-	vertex[3].dither = dither;
-	vertex[3].page = page;
-	vertex[3].clut = clut;
+	vertex[3].tcx = e + ex;
+	vertex[3].tcy = e;
 
-	if (g_cfg_bilinearFiltering)
+	for (int i = 0; i < 4; i++)
 	{
-		vertex[0].tcx = -1;
-		vertex[0].tcy = -1;
-
-		vertex[1].tcx = -1;
-		vertex[1].tcy = -1;
-
-		vertex[2].tcx = -1;
-		vertex[2].tcy = -1;
-
-		vertex[3].tcx = -1;
-		vertex[3].tcy = -1;
+		vertex[i].bright = bright;
+		vertex[i].dither = dither;
+		vertex[i].page = page;
+		vertex[i].clut = clut;
 	}
 }
 
