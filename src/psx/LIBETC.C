@@ -40,9 +40,10 @@ int VSync(int mode)
 	{
 		PsyX_WaitForTimestep(1);
 	}
-	else if (mode > 0)
+	else if (mode > 1)
 	{
-		// FIXME: wait many times?
+		// until that many vblanks have passed since the last wait
+		PsyX_WaitForTimestep(mode);
 	}
 
 	return PsyX_Sys_GetVBlankCount();
