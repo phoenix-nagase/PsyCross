@@ -77,15 +77,15 @@ void ClearSplits()
 }
 
 // Is the drawing environment's area on the screen?
-// It is with dfe, and on an interlaced display when it lies in the display area:
-// there dfe is off to keep the GPU off the field being shown, the drawing is still what is shown
+// It is with dfe, and when it lies in the display area whatever dfe says: dfe only lets the GPU draw on the
+// field being shown of an interlaced display (SetDefDrawEnv leaves it off for a 480-line one), and a game
+// may turn it off with a texture page command (DR_TPAGE, DR_MODE) for what it draws on a frame all the same
 static bool DrawEnvOnScreen(const DRAWENV& drawenv, const DISPENV& dispenv)
 {
 	if (drawenv.dfe)
 		return true;
 
-	return dispenv.isinter &&
-		drawenv.clip.x >= dispenv.disp.x && drawenv.clip.x + drawenv.clip.w <= dispenv.disp.x + dispenv.disp.w &&
+	return drawenv.clip.x >= dispenv.disp.x && drawenv.clip.x + drawenv.clip.w <= dispenv.disp.x + dispenv.disp.w &&
 		drawenv.clip.y >= dispenv.disp.y && drawenv.clip.y + drawenv.clip.h <= dispenv.disp.y + dispenv.disp.h;
 }
 
