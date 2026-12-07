@@ -12,6 +12,13 @@
 #include <ctype.h>
 #include <stddef.h>
 
+#ifdef USE_CHD
+#include <libchdr/chd.h>
+
+#define CHD_CD_FRAME_SIZE		(2352 + 96)	// a frame of a CD in a CHD image: the sector, then its subchannel
+#define CHD_CD_TRACK_PADDING	4			// a track starts on a multiple of this many frames
+#endif
+
 #ifdef _WIN32
 #include <direct.h>
 #elif defined (__unix__)
@@ -121,8 +128,24 @@ char g_cdImageBinaryFileName[2048] = { 0 };
 char g_cdCueFileName[2048] = { 0 };
 int g_UseCDImage = 0;
 
+#ifdef USE_CHD
+// A CHD image (MAME's compressed disc format, read with libchdr): the disc's frames
+// in hunks, a frame being a sector's 2352 bytes (the data alone in a cooked track's)
+// and 96 of subchannel, whether the image has them or not. Each track starts on a
+// whole number of CHD_CD_TRACK_PADDING frames.
+chd_file* g_cdChd = NULL;
+u_char* g_cdChdHunk = NULL;					// the hunk read last
+int g_cdChdHunkNum = -1;
+int g_cdChdFramesPerHunk = 0;
+int g_cdChdFirstFrame = 0;					// the frame of the data track's first sector
+#endif
+
 int PsyX_IsCDImageInit()
 {
+#ifdef USE_CHD
+	if (g_cdChd)
+		return 1;
+#endif
 	return g_imageFile.fp != NULL || g_imageFile.basePtr != NULL;
 }
 
@@ -136,26 +159,61 @@ SDL_mutex* g_cdImageMutex = NULL;
 #define CD_UNLOCK_IMAGE()
 #endif
 
+#ifdef USE_CHD
+// copies the image's bytes of sector `lba` from its hunk, read if it is not the last one
+static int CD_ReadChdSector(int lba, u_char* buf)
+{
+	int frame = g_cdChdFirstFrame + lba;
+	int hunk = frame / g_cdChdFramesPerHunk;
+
+	if (hunk != g_cdChdHunkNum)
+	{
+		if (chd_read(g_cdChd, hunk, g_cdChdHunk) != CHDERR_NONE)
+		{
+			g_cdChdHunkNum = -1;
+			return 0;
+		}
+
+		g_cdChdHunkNum = hunk;
+	}
+
+	memcpy(buf, g_cdChdHunk + (frame % g_cdChdFramesPerHunk) * CHD_CD_FRAME_SIZE, g_cdSectorSize);
+	return 1;
+}
+#endif
+
+// Reads the image's g_cdSectorSize bytes of sector `lba` into buf.
+static int CD_ReadImageSector(int lba, u_char* buf)
+{
+#ifdef USE_CHD
+	if (g_cdChd)
+		return CD_ReadChdSector(lba, buf);
+#endif
+
+	vfseek(&g_imageFile, lba * g_cdSectorSize, SEEK_SET);
+	return vfread(buf, g_cdSectorSize, 1, &g_imageFile) == 1;
+}
+
 // Reads sector `lba` of the image as a raw 2352-byte Mode 2 sector. An image of
 // 2048-byte sectors (.iso) keeps only the data: the sync, header and sub-header of
 // a Form 1 data sector are made up around it, so that every reader sees one layout.
 // A raw Mode 1 sector's data is moved to where Mode 2 has it. Returns 0 past the
-// end of the image.
+// end of the image, or where it cannot be read.
 static int CD_ReadSector(int lba, Sector* sector)
 {
+	int ok;
+
 	if (lba < 0 || lba >= g_cdNumFrames)
 		return 0;
 
 	CD_LOCK_IMAGE();
-
-	vfseek(&g_imageFile, lba * g_cdSectorSize, SEEK_SET);
 
 	if (g_cdSectorSize == CD_SECTOR_SIZE)
 	{
 		CdlLOC loc;
 
 		memset(sector, 0, sizeof(Sector));
-		vfread(sector->data, CD_SECTOR_SIZE, 1, &g_imageFile);
+		ok = CD_ReadImageSector(lba, sector->data);
 
 		memset(sector->sync + 1, 0xFF, 10);
 		CdIntToPos(lba, &loc);
@@ -167,7 +225,7 @@ static int CD_ReadSector(int lba, Sector* sector)
 	}
 	else
 	{
-		vfread(sector, sizeof(Sector), 1, &g_imageFile);
+		ok = CD_ReadImageSector(lba, (u_char*)sector);
 
 		if (sector->mode == 1)
 		{
@@ -179,7 +237,7 @@ static int CD_ReadSector(int lba, Sector* sector)
 
 	CD_UNLOCK_IMAGE();
 
-	return 1;
+	return ok;
 }
 
 int PsyX_CD_ReadSectors(int lba, int count, void* buf)
@@ -214,6 +272,17 @@ static int IsCueSheetName(const char* name)
 		tolower((u_char)name[len - 1]) == 'e';
 }
 
+// a name ending in .chd (any case)
+static int IsChdName(const char* name)
+{
+	size_t len = strlen(name);
+
+	return len >= 4 && name[len - 4] == '.' &&
+		tolower((u_char)name[len - 3]) == 'c' &&
+		tolower((u_char)name[len - 2]) == 'h' &&
+		tolower((u_char)name[len - 1]) == 'd';
+}
+
 // closes the image opened before, so that CdInit opens the one named next
 static void CloseImage()
 {
@@ -221,6 +290,16 @@ static void CloseImage()
 
 	if (g_imageFile.fp)
 		fclose(g_imageFile.fp);
+
+#ifdef USE_CHD
+	if (g_cdChd)
+		chd_close(g_cdChd);
+
+	free(g_cdChdHunk);
+	g_cdChd = NULL;
+	g_cdChdHunk = NULL;
+	g_cdChdHunkNum = -1;
+#endif
 
 	g_imageFile.fp = NULL;
 	g_imageFile.basePtr = g_imageFile.curPtr = NULL;
@@ -526,6 +605,103 @@ int CdSetDebug(int level)
 	return lastLevel;
 }
 
+#ifdef USE_CHD
+// the text of the CHD image's metadata `index` of `tag` (a track's), 0 if it has none
+static int ChdTrackMetadata(uint32_t tag, int index, char* meta, int size)
+{
+	uint32_t len;
+
+	if (chd_get_metadata(g_cdChd, tag, index, meta, size - 1, &len, NULL, NULL) != CHDERR_NONE)
+		return 0;
+
+	meta[len < (uint32_t)size - 1 ? len : size - 1] = 0;
+	return 1;
+}
+
+// Opens a CHD image at its first data track: a raw one (MODE1_RAW, MODE2_RAW) or one
+// of 2048-byte sectors (MODE1, MODE2_FORM1). A track's pregap is in the image when its
+// type starts with V, and its frames count it.
+static int OpenChdImage()
+{
+	const chd_header* header;
+	char meta[256];
+	char type[32], subtype[32], pgtype[32], pgsub[32];
+	int track, frames, pregap, postgap;
+	int frame = 0;
+	int i;
+
+	if (chd_open(g_cdImageBinaryFileName, CHD_OPEN_READ, NULL, &g_cdChd) != CHDERR_NONE)
+	{
+		g_cdChd = NULL;
+		eprinterr("CD image '%s' not found or not a CHD image.\n", g_cdImageBinaryFileName);
+		return 0;
+	}
+
+	header = chd_get_header(g_cdChd);
+
+	if (header->unitbytes != CHD_CD_FRAME_SIZE || header->hunkbytes % CHD_CD_FRAME_SIZE != 0)
+	{
+		eprinterr("CHD image '%s' is not a CD.\n", g_cdImageBinaryFileName);
+		CloseImage();
+		return 0;
+	}
+
+	g_cdChdFramesPerHunk = header->hunkbytes / CHD_CD_FRAME_SIZE;
+	g_cdChdHunk = (u_char*)malloc(header->hunkbytes);
+	g_cdChdHunkNum = -1;
+
+	for (i = 0; ; i++)
+	{
+		pregap = 0;
+		pgtype[0] = 0;
+
+		if (ChdTrackMetadata(CDROM_TRACK_METADATA2_TAG, i, meta, sizeof(meta)))
+		{
+			if (sscanf(meta, "TRACK:%d TYPE:%31s SUBTYPE:%31s FRAMES:%d PREGAP:%d PGTYPE:%31s PGSUB:%31s POSTGAP:%d",
+				&track, type, subtype, &frames, &pregap, pgtype, pgsub, &postgap) != 8)
+				break;
+		}
+		else if (ChdTrackMetadata(CDROM_TRACK_METADATA_TAG, i, meta, sizeof(meta)))
+		{
+			if (sscanf(meta, "TRACK:%d TYPE:%31s SUBTYPE:%31s FRAMES:%d", &track, type, subtype, &frames) != 4)
+				break;
+		}
+		else
+			break;
+
+		if (pgtype[0] != 'V')
+			pregap = 0;
+
+		if (!strcmp(type, "MODE1_RAW") || !strcmp(type, "MODE2_RAW"))
+			g_cdSectorSize = CD_SECTOR_SIZE_MODE2;
+		else if (!strcmp(type, "MODE1") || !strcmp(type, "MODE2_FORM1"))
+			g_cdSectorSize = CD_SECTOR_SIZE;
+
+		if (g_cdSectorSize)
+		{
+			g_cdCurrentTrack = track;
+			g_cdChdFirstFrame = frame + pregap;
+			g_cdNumFrames = frames - pregap;
+
+			if (!g_cdChdHunk || g_cdNumFrames <= 0)
+				break;
+
+			eprintinfo("Using '%s' CHD image, track %d (%s), sector size: %d, frames: %d\n", g_cdImageBinaryFileName, track, type, g_cdSectorSize, g_cdNumFrames);
+			return 1;
+		}
+
+		if (strcmp(type, "AUDIO") != 0)
+			break;
+
+		frame += (frames + CHD_CD_TRACK_PADDING - 1) / CHD_CD_TRACK_PADDING * CHD_CD_TRACK_PADDING;
+	}
+
+	eprinterr("CHD image '%s' has no data track of 2352 or 2048-byte sectors.\n", g_cdImageBinaryFileName);
+	CloseImage();
+	return 0;
+}
+#endif
+
 int OpenBinaryImageFile()
 {
 	static const u_char sync[12] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
@@ -539,6 +715,17 @@ int OpenBinaryImageFile()
 	if (!g_cdImageMutex)
 		g_cdImageMutex = SDL_CreateMutex();
 #endif
+
+	if (IsChdName(g_cdImageBinaryFileName))
+	{
+#ifdef USE_CHD
+		g_cdSectorSize = 0;
+		return OpenChdImage();
+#else
+		eprinterr("CD image '%s' is a CHD image, which this build does not read (USE_CHD).\n", g_cdImageBinaryFileName);
+		return 0;
+#endif
+	}
 
 	if (!g_imageFile.basePtr)
 	{
