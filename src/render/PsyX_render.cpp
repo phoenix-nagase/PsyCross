@@ -1994,7 +1994,15 @@ void GR_UpdateVRAM()
 void GR_SwapWindow()
 {
 #if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
+	// the window's framebuffer bound for the swap: the frame ends with another one bound (VRAM's, the frame
+	// buffer stored back into it), and macOS's GL shows nothing of a swap made so
+	GLint framebuffer;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
 	SDL_GL_SwapWindow(g_window);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
 #endif
 
 	//glFinish();
