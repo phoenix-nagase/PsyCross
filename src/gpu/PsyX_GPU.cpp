@@ -20,6 +20,16 @@
 
 OT_TAG prim_terminator = { -1, 0 }; // P_TAG with zero primLength
 
+#if !USE_EXTENDED_PRIM_POINTERS
+// where the game's primitives are, for the console's 24-bit tags (nextPrim)
+uintptr_t prim_base = 0;
+
+void PsyX_SetPrimBase(void* base)
+{
+	prim_base = (uintptr_t)base;
+}
+#endif
+
 DISPENV currentDispEnv;
 DISPENV activeDispEnv;
 DRAWENV activeDrawEnv;

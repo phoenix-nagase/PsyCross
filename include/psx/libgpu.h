@@ -192,11 +192,12 @@ extern	int (*GPU_printf)(const char *fmt, ...);
 #else
 
 /* The console's tag: the low 24 bits of the next primitive's address. The
- * next primitive is the address with those bits that is nearest this one
- * (within 8 MB of it either way), whatever the size of a pointer. */
+ * next primitive is the address with those bits in the 16 MB from prim_base
+ * on, whatever the size of a pointer: a game keeps its primitives and
+ * ordering tables there, and sets prim_base (PsyX_SetPrimBase) unless they
+ * are in the first 16 MB of memory. */
 #define isendprim(p) 		((((P_TAG *)(p))->addr)==0xffffff)
-#define nextPrim(p)  		(void *)((uintptr_t)(p) + \
-				((((P_TAG *)(p))->addr - (uintptr_t)(p) + 0x800000) & 0xffffff) - 0x800000)
+#define nextPrim(p)  		(void *)(prim_base + ((((P_TAG *)(p))->addr - prim_base) & 0xffffff))
 
 #define setaddr(p, _addr)	(((P_TAG *)(p))->addr = (u_int)(uintptr_t)(_addr))
 #define getaddr(p)   		(u_int)(((P_TAG *)(p))->addr)
@@ -816,6 +817,9 @@ extern "C" {
 
 #if USE_EXTENDED_PRIM_POINTERS
 extern OT_TAG prim_terminator;
+#else
+extern uintptr_t prim_base;
+extern void PsyX_SetPrimBase(void* base);
 #endif
 
 #ifdef LoadImage
