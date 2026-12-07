@@ -83,6 +83,14 @@ int g_cfg_bilinearFiltering = 0;
 int vram_need_update = 1;
 int framebuffer_need_update = 0;
 
+static void GR_UpdateScreenTarget();
+static void GR_BindScreen();
+static void GR_ShowScreen();
+static void GR_ScreenRect(int x, int y, int w, int h, int* sx, int* sy, int* sw, int* sh);
+static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, GLbitfield mask);
+extern GLuint g_glScreenFramebuffer;
+extern int g_screenScale;
+
 #if defined(__EMSCRIPTEN__) || defined(__RPI__) || defined(__ANDROID__)
 #if defined(RENDERER_OGL)
 #error It should not be enabled
@@ -443,12 +451,15 @@ void GR_BeginScene()
 #else
 	glClearDepth(1.0f);
 #endif
-	glClear(GL_DEPTH_BUFFER_BIT);
-	glClear(GL_STENCIL_BUFFER_BIT);
+
+	// drawing on screen is to the screen's render target (the window's size may have changed its scale)
+	GR_UpdateScreenTarget();
+	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_ClearRect(0, 0, VRAM_WIDTH * g_screenScale, VRAM_HEIGHT * g_screenScale, 0.0f, 0.0f, 0.0f, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	GR_BindScreen();
 #endif
 
 	GR_UpdateVRAM();
-	GR_SetViewPort(0, 0, g_windowWidth, g_windowHeight);
 
 	if (g_dbg_wireframeMode)
 	{
@@ -470,6 +481,8 @@ void GR_EndScene()
 
 #if USE_OPENGL
 	glBindVertexArray(0);
+
+	GR_ShowScreen();
 #endif
 }
 
@@ -916,6 +929,240 @@ TextureID GR_CreateRGBATexture(int width, int height, u_char* data /*= nullptr*/
 	return newTexture;
 }
 
+//--------------------------------------------------------------------------------------------
+// The screen: what is drawn on screen goes to a render target the size of VRAM (times a scale),
+// each display area at its place in VRAM, and the display's area is shown in the window at the
+// scene's end. It keeps what was drawn as the console's frame buffer does: a frame that draws over
+// part of the last one, or draws nothing, shows the rest as it was, and each buffer of a
+// double-buffered display keeps its own.
+
+#ifndef GL_DEPTH_STENCIL_ATTACHMENT
+#define GL_DEPTH_STENCIL_ATTACHMENT 0x821A
+#endif
+
+#ifndef GL_DEPTH24_STENCIL8
+#define GL_DEPTH24_STENCIL8 0x88F0
+#endif
+
+#define SCREEN_MAX_SCALE 8
+
+GLuint		g_glScreenFramebuffer = 0;
+GLuint		g_glScreenDepthStencil = 0;
+TextureID	g_screenTexture = 0;
+int			g_screenScale = 0;
+
+static ShaderID	g_screenShader = 0;
+static GLint	g_screenRectLoc = -1;
+static GLuint	g_glScreenVertexArray = 0;
+static GLuint	g_glScreenVertexBuffer = 0;
+
+static const char* screen_shader = R"(
+	varying vec2 v_uv;
+#ifdef VERTEX
+	attribute vec4 a_position;
+	uniform vec4 u_rect;
+	void main() {
+		v_uv = u_rect.xy + a_position.xy * u_rect.zw;
+		gl_Position = vec4(a_position.xy * 2.0 - 1.0, 0.0, 1.0);
+	}
+#else
+	uniform sampler2D s_texture;
+	void main() {
+		fragColor = vec4(texture2D(s_texture, v_uv).rgb, 1.0);
+	}
+#endif
+)";
+
+// The scale that gives the window at least a pixel for each line of a 240-line display, as far as the GL allows
+static int GR_WantedScreenScale()
+{
+	GLint maxTexture = 0, maxRenderbuffer = 0;
+	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
+	glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRenderbuffer);
+
+	int maxScale = (maxTexture < maxRenderbuffer ? maxTexture : maxRenderbuffer) / VRAM_WIDTH;
+	if (maxScale > SCREEN_MAX_SCALE)
+		maxScale = SCREEN_MAX_SCALE;
+
+	int scale = (g_windowHeight + 239) / 240;
+	if (scale > maxScale)
+		scale = maxScale;
+	if (scale < 1)
+		scale = 1;
+
+	return scale;
+}
+
+// Draws a part of a texture (uv origin and size) over the whole viewport, with no blending, stencil,
+// depth or scissor test; the state PsyCross keeps track of is put back after
+static void GR_DrawScreenTexture(TextureID texture, float u, float v, float w, float h)
+{
+	if (g_PreviousScissorState)
+		glDisable(GL_SCISSOR_TEST);
+	if (g_PreviousBlendMode != BM_NONE)
+		glDisable(GL_BLEND);
+	glDisable(GL_STENCIL_TEST);
+	glDisable(GL_DEPTH_TEST);
+
+	glUseProgram(g_screenShader);
+	float rect[] = { u, v, w, h };
+	glUniform4fv(g_screenRectLoc, 1, rect);
+
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, texture);
+
+	glBindVertexArray(g_glScreenVertexArray);
+	glBindBuffer(GL_ARRAY_BUFFER, g_glScreenVertexBuffer);
+	glEnableVertexAttribArray(a_position);
+	glVertexAttribPointer(a_position, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), 0);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	glBindVertexArray(0);
+
+	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
+	glUseProgram(g_PreviousShader == (ShaderID)-1 ? 0 : g_PreviousShader);
+
+	glEnable(GL_STENCIL_TEST);
+	if (g_PreviousDepthMode && g_cfg_pgxpZBuffer)
+		glEnable(GL_DEPTH_TEST);
+	if (g_PreviousBlendMode != BM_NONE)
+		glEnable(GL_BLEND);
+	if (g_PreviousScissorState)
+		glEnable(GL_SCISSOR_TEST);
+}
+
+// Clears a rectangle of the bound framebuffer, in its pixels, whatever the scissor state
+static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, GLbitfield mask)
+{
+	if (!g_PreviousScissorState)
+		glEnable(GL_SCISSOR_TEST);
+	glScissor(x, y, w, h);
+	glClearColor(r, g, b, 1.0f);
+	glClear(mask);
+	if (!g_PreviousScissorState)
+		glDisable(GL_SCISSOR_TEST);
+}
+
+// Makes the screen's render target at the scale the window wants, keeping what it held
+static void GR_UpdateScreenTarget()
+{
+	const int scale = GR_WantedScreenScale();
+	if (scale == g_screenScale)
+		return;
+
+	const int width = VRAM_WIDTH * scale;
+	const int height = VRAM_HEIGHT * scale;
+
+	TextureID texture;
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
+
+	if (!g_glScreenFramebuffer)
+		glGenFramebuffers(1, &g_glScreenFramebuffer);
+	if (g_glScreenDepthStencil)
+		glDeleteRenderbuffers(1, &g_glScreenDepthStencil);
+	glGenRenderbuffers(1, &g_glScreenDepthStencil);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+
+	// depth and stencil together where the GL has them (WebGL 1 by its own name), else the stencil alone
+	glBindRenderbuffer(GL_RENDERBUFFER, g_glScreenDepthStencil);
+#if defined(__EMSCRIPTEN__) && OGLES_VERSION == 2
+	glRenderbufferStorage(GL_RENDERBUFFER, 0x84F9 /* WebGL's DEPTH_STENCIL */, width, height);
+#else
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
+#endif
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_glScreenDepthStencil);
+
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+	{
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+		glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, width, height);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_glScreenDepthStencil);
+	}
+	glBindRenderbuffer(GL_RENDERBUFFER, 0);
+
+	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+		eprinterr("The screen's render target is incomplete\n");
+
+	GR_ClearRect(0, 0, width, height, 0.0f, 0.0f, 0.0f, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+
+	if (g_screenTexture)
+	{
+		// what the last one held, scaled
+		GR_SetViewPort(0, 0, width, height);
+		GR_DrawScreenTexture(g_screenTexture, 0.0f, 0.0f, 1.0f, 1.0f);
+		GR_DestroyTexture(g_screenTexture);
+	}
+
+	g_screenTexture = texture;
+	g_screenScale = scale;
+}
+
+static void GR_InitialiseScreen()
+{
+	static const float corners[] = { 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f };
+
+	g_screenShader = GR_Shader_Compile(screen_shader, 0);
+	g_screenRectLoc = glGetUniformLocation(g_screenShader, "u_rect");
+
+	glGenVertexArrays(1, &g_glScreenVertexArray);
+	glGenBuffers(1, &g_glScreenVertexBuffer);
+	glBindBuffer(GL_ARRAY_BUFFER, g_glScreenVertexBuffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STATIC_DRAW);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+	GR_UpdateScreenTarget();
+}
+
+// Where a rectangle of VRAM is in the screen's render target, in its pixels (GL's, the first row at the bottom)
+static void GR_ScreenRect(int x, int y, int w, int h, int* sx, int* sy, int* sw, int* sh)
+{
+	const int s = g_screenScale;
+	*sx = x * s;
+	*sy = (VRAM_HEIGHT - y - h) * s;
+	*sw = w * s;
+	*sh = h * s;
+}
+
+// Draws on screen from here on: to the display's area of the screen's render target
+static void GR_BindScreen()
+{
+	int x, y, w, h;
+	GR_ScreenRect(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h, &x, &y, &w, &h);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_SetViewPort(x, y, w, h);
+}
+
+// Shows the display's area of the screen in the window
+static void GR_ShowScreen()
+{
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	GR_SetViewPort(0, 0, g_windowWidth, g_windowHeight);
+
+	if (activeDispEnv.disp.w <= 0 || activeDispEnv.disp.h <= 0)
+	{
+		GR_ClearRect(0, 0, g_windowWidth, g_windowHeight, 0.0f, 0.0f, 0.0f, GL_COLOR_BUFFER_BIT);
+	}
+	else
+	{
+		GR_DrawScreenTexture(g_screenTexture,
+			(float)activeDispEnv.disp.x / VRAM_WIDTH,
+			(float)(VRAM_HEIGHT - activeDispEnv.disp.y - activeDispEnv.disp.h) / VRAM_HEIGHT,
+			(float)activeDispEnv.disp.w / VRAM_WIDTH,
+			(float)activeDispEnv.disp.h / VRAM_HEIGHT);
+	}
+
+	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+}
+
 void GR_CompilePSXShader(PSXGPU_Shader* sh, const char* source)
 {
 	sh->shader = GR_Shader_Compile(source, true);
@@ -1088,6 +1335,8 @@ int GR_InitialisePSX()
 #error
 #endif
 
+	GR_InitialiseScreen();
+
 	GR_ResetDevice();
 
 	return 1;
@@ -1180,14 +1429,17 @@ void GR_SetupClipMode(const RECT16* rect, int enable)
 	}
 
 #if USE_OPENGL
-	// adjust scissor rectangle by the backbuffer size (window dimensions)
-	const float flipOffset = g_windowHeight - clipRectH * (float)g_windowHeight;
-	const float crx = clipRectX * (float)g_windowWidth;
-	const float cry = clipRectY * (float)g_windowHeight;
-	const float crw = clipRectW * (float)g_windowWidth;
-	const float crh = clipRectH * (float)g_windowHeight;
+	// adjust scissor rectangle by the display's area in the screen's render target
+	int screenX, screenY, screenW, screenH;
+	GR_ScreenRect(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h, &screenX, &screenY, &screenW, &screenH);
 
-	glScissor(crx, flipOffset - cry, crw, crh);
+	const float flipOffset = screenH - clipRectH * (float)screenH;
+	const float crx = clipRectX * (float)screenW;
+	const float cry = clipRectY * (float)screenH;
+	const float crw = clipRectW * (float)screenW;
+	const float crh = clipRectH * (float)screenH;
+
+	glScissor(screenX + crx, screenY + flipOffset - cry, crw, crh);
 #endif
 }
 
@@ -1352,13 +1604,21 @@ void GR_ClearVRAM(int x, int y, int w, int h, unsigned char r, unsigned char g, 
 	}
 }
 
+// Clears a rectangle of VRAM on the screen (the screen's render target), whichever framebuffer is being drawn to
 void GR_Clear(int x, int y, int w, int h, unsigned char r, unsigned char g, unsigned char b)
 {
 	framebuffer_need_update = 1;
 
 #if USE_OPENGL
-	glClearColor(r / 255.0f, g / 255.0f, b / 255.0f, 1.0f);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	GLint bound = 0;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
+
+	int sx, sy, sw, sh;
+	GR_ScreenRect(x, y, w, h, &sx, &sy, &sw, &sh);
+
+	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_ClearRect(sx, sy, sw, sh, r / 255.0f, g / 255.0f, b / 255.0f, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	glBindFramebuffer(GL_FRAMEBUFFER, bound);
 #endif
 }
 
@@ -1545,8 +1805,6 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 	}
 	else
 	{
-		GR_SetViewPort(0, 0, g_windowWidth, g_windowHeight);
-
 #if USE_OFFSCREEN_BLIT
 		// before drawing set source and target
 		{
@@ -1569,7 +1827,7 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 		}
 #endif
 		
-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		GR_BindScreen();
 		// copy rendering results to VRAM texture
 		{
 			// reat the texture
@@ -1611,10 +1869,13 @@ void GR_StoreFrameBuffer(int x, int y, int w, int h)
 	// before drawing set source and target
 	{
 		// setup draw and read framebuffers
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);					// source is backbuffer
+		int sx, sy, sw, sh;
+		GR_ScreenRect(x, y, w, h, &sx, &sy, &sw, &sh);
+
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, g_glScreenFramebuffer);	// source is the screen
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glBlitFramebuffer);
 
-		glBlitFramebuffer(0, 0, g_windowWidth, g_windowHeight, x, y + h, x + w, y, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		glBlitFramebuffer(sx, sy, sx + sw, sy + sh, x, y + h, x + w, y, GL_COLOR_BUFFER_BIT, GL_LINEAR);
 
 		// Blit framebuffer to VRAM screen area
 
@@ -1639,7 +1900,7 @@ void GR_StoreFrameBuffer(int x, int y, int w, int h)
 	}
 
 	// after drawing
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 	glFlush();
 #endif
 
