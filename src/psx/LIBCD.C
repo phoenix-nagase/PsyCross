@@ -182,6 +182,27 @@ static int CD_ReadSector(int lba, Sector* sector)
 	return 1;
 }
 
+int PsyX_CD_ReadSectors(int lba, int count, void* buf)
+{
+	Sector sector;
+	u_char* p = (u_char*)buf;
+	int i;
+
+	if (!PsyX_IsCDImageInit())
+		return 0;
+
+	for (i = 0; i < count; i++)
+	{
+		if (!CD_ReadSector(lba + i, &sector))
+			break;
+
+		memcpy(p, sector.data, sizeof(sector.data));
+		p += sizeof(sector.data);
+	}
+
+	return i;
+}
+
 // a name ending in .cue (any case)
 static int IsCueSheetName(const char* name)
 {

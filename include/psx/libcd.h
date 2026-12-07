@@ -202,6 +202,12 @@ extern void PsyX_CDFS_Init(const char* imageFileName, int track /*= 0*/, int sec
 /* Initializes CD filesystem using ISO 9660 compliant stream */
 extern void PsyX_CDFS_Init_Mem(const u_int* data, int size, int track /*= 0*/, int sectorSize /*= 0*/);
 
+/* Reads `count` data sectors of the image from sector `lba` into `buf`, 2048
+   bytes each, now and apart from the drive: no command, interrupt or callback,
+   and the head stays where it is. Returns the sectors read, fewer than `count`
+   at the end of the image, 0 with no image open (CdInit opens it) */
+extern int PsyX_CD_ReadSectors(int lba, int count, void* buf);
+
 void	StSetRing(u_int *ring_addr,u_int ring_size);
 void	StClearRing(void);
 void	StUnSetRing(void);
