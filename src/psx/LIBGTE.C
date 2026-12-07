@@ -220,7 +220,7 @@ int NormalClip(int sxy0, int sxy1, int sxy2)
 {
 	int opz;
 
-	gte_NormalClip(&sxy0, &sxy1, &sxy2, &opz);
+	gte_NormalClip(sxy0, sxy1, sxy2, &opz);
 	
 	return opz;
 }
