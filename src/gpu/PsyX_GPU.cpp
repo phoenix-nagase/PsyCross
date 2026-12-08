@@ -421,7 +421,7 @@ void MakeTexcoordRect(GrVertex* vertex, unsigned char* uv, short page, short clu
 {
 	assert(uv);
 
-	// the far edge, at most the page's (a rectangle reaching past it wraps on the console, which is not done here);
+	// the far edge, at most the page's (MakeSprite splits a rectangle reaching past it, as it wraps on the console);
 	// the page's edge itself, 256, is past what a vertex's byte holds: 255 there, and the last texel's width
 	// through tcx and tcy (in half texels), else the rectangle's last column or row is never drawn
 	int u1 = int(uv[0]) + w;
@@ -1327,6 +1327,42 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 	return 0;
 }
 
+// A textured rectangle (SPRT, SPRT_8, SPRT_16): the console's texture coordinates are bytes, so a
+// rectangle reaching past the texture page's edge (u + w or v + h past 256) wraps to its other side,
+// texels 0 on; drawn here as one rectangle for each piece of the page it reads
+static void MakeSprite(VERTTYPE* p0, unsigned char* uv, short clut, int w, int h, bool shadeTexOn, unsigned char* rgb, ushort gteIndex)
+{
+	for (int dy = 0; dy < h;)
+	{
+		unsigned char v = (unsigned char)(uv[1] + dy);
+		int ph = h - dy;
+		if (ph > TPAGE_HEIGHT - v)
+			ph = TPAGE_HEIGHT - v;
+
+		for (int dx = 0; dx < w;)
+		{
+			unsigned char u = (unsigned char)(uv[0] + dx);
+			int pw = w - dx;
+			if (pw > TPAGE_WIDTH - u)
+				pw = TPAGE_WIDTH - u;
+
+			VERTTYPE xy[2] = { (VERTTYPE)(p0[0] + dx), (VERTTYPE)(p0[1] + dy) };
+			unsigned char piece[2] = { u, v };
+
+			GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
+			MakeVertexRect(firstVertex, xy, pw, ph, gteIndex);
+			MakeTexcoordRect(firstVertex, piece, activeDrawEnv.tpage, clut, pw, ph);
+			MakeColourQuad(firstVertex, shadeTexOn, rgb, rgb, rgb, rgb);
+
+			TriangulateQuad();
+
+			g_vertexIndex += 6;
+			dx += pw;
+		}
+		dy += ph;
+	}
+}
+
 static int ProcessTileAndSprt(P_TAG* polyTag)
 {
 #if USE_PGXP && USE_EXTENDED_PRIM_POINTERS
@@ -1367,14 +1403,7 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 
 		AddSplit(semiTrans, true);
 
-		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
-		MakeVertexRect(firstVertex, &poly->x0, poly->w, poly->h, gteIndex);
-		MakeTexcoordRect(firstVertex, &poly->u0, activeDrawEnv.tpage, poly->clut, poly->w, poly->h);
-		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r0, &poly->r0, &poly->r0);
-
-		TriangulateQuad();
-
-		g_vertexIndex += 6;
+		MakeSprite(&poly->x0, &poly->u0, poly->clut, poly->w, poly->h, shadeTexOn, &poly->r0, gteIndex);
 
 #if defined(DEBUG_POLY_COUNT)
 		polygon_count++;
@@ -1427,14 +1456,7 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 
 		AddSplit(semiTrans, true);
 
-		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
-		MakeVertexRect(firstVertex, &poly->x0, 8, 8, gteIndex);
-		MakeTexcoordRect(firstVertex, &poly->u0, activeDrawEnv.tpage, poly->clut, 8, 8);
-		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r0, &poly->r0, &poly->r0);
-
-		TriangulateQuad();
-
-		g_vertexIndex += 6;
+		MakeSprite(&poly->x0, &poly->u0, poly->clut, 8, 8, shadeTexOn, &poly->r0, gteIndex);
 
 #if defined(DEBUG_POLY_COUNT)
 		polygon_count++;
@@ -1467,14 +1489,7 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 
 		AddSplit(semiTrans, true);
 
-		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
-		MakeVertexRect(firstVertex, &poly->x0, 16, 16, gteIndex);
-		MakeTexcoordRect(firstVertex, &poly->u0, activeDrawEnv.tpage, poly->clut, 16, 16);
-		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r0, &poly->r0, &poly->r0);
-
-		TriangulateQuad();
-
-		g_vertexIndex += 6;
+		MakeSprite(&poly->x0, &poly->u0, poly->clut, 16, 16, shadeTexOn, &poly->r0, gteIndex);
 
 #if defined(DEBUG_POLY_COUNT)
 		polygon_count++;
@@ -1520,12 +1535,12 @@ static int ProcessDrawEnvCode(const u_int code)
 		}
 		case 0x4:
 		{
-			// DR_AREA (second part)
+			// DR_AREA (second part): the area's last column and row, which it includes
 			activeDrawEnv.clip.w = code & 1023;
 			activeDrawEnv.clip.h = (code >> 10) & 1023;
 
-			activeDrawEnv.clip.w -= activeDrawEnv.clip.x;
-			activeDrawEnv.clip.h -= activeDrawEnv.clip.y;
+			activeDrawEnv.clip.w -= activeDrawEnv.clip.x - 1;
+			activeDrawEnv.clip.h -= activeDrawEnv.clip.y - 1;
 			break;
 		}
 		case 0x5:
