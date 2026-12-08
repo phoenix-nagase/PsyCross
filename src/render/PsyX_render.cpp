@@ -1468,7 +1468,13 @@ void GR_SetupClipMode(const RECT16* rect, int enable)
 	const float crw = clipRectW * (float)screenW;
 	const float crh = clipRectH * (float)screenH;
 
-	glScissor(screenX + crx, screenY + flipOffset - cry, crw, crh);
+	// the edges rounded, not the floats truncated: the area's width in the render target is a whole number
+	// of its pixels, which a truncation of x.999 left a pixel short
+	const int x0 = (int)lroundf(screenX + crx);
+	const int x1 = (int)lroundf(screenX + crx + crw);
+	const int y0 = (int)lroundf(screenY + flipOffset - cry);
+	const int y1 = (int)lroundf(screenY + flipOffset - cry + crh);
+	glScissor(x0, y0, x1 - x0, y1 - y0);
 #endif
 }
 
