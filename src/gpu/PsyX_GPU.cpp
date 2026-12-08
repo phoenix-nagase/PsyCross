@@ -105,6 +105,53 @@ void DrawEnvDimensions(T& width, T& height)
 	}
 }
 
+// Anchors (PsyX_Anchor_Set): the packets in a range of memory, drawn on screen, moved to a side of the wide
+// view by its margin, as a HUD's corners are moved to the window's
+#define ANCHOR_SLOTS 32
+
+static struct
+{
+	const char* start;
+	const char* end;
+	int side;
+} g_anchors[ANCHOR_SLOTS];
+
+static int g_anchorsOn;
+static int g_anchorShift;	// the packet being parsed: the columns it moves, or 0
+
+void PsyX_Anchor_Set(int slot, const void* start, const void* end, int side)
+{
+	if (slot < 0 || slot >= ANCHOR_SLOTS)
+		return;
+
+	g_anchors[slot].start = (const char*)start;
+	g_anchors[slot].end = (const char*)end;
+	g_anchors[slot].side = side;
+}
+
+void PsyX_Anchor_Enable(int on)
+{
+	g_anchorsOn = on;
+}
+
+static int AnchorShift(const void* packet)
+{
+	if (!g_anchorsOn)
+		return 0;
+
+	const int m = GR_WideMargin();
+	if (!m)
+		return 0;
+
+	const char* p = (const char*)packet;
+	for (int i = 0; i < ANCHOR_SLOTS; i++)
+	{
+		if (g_anchors[i].side && p >= g_anchors[i].start && p < g_anchors[i].end)
+			return g_anchors[i].side < 0 ? -m : m;
+	}
+	return 0;
+}
+
 void DrawEnvOffset(float& ofsX, float& ofsY)
 {
 	if (DrawEnvOnScreen(activeDrawEnv, activeDispEnv))
@@ -112,7 +159,7 @@ void DrawEnvOffset(float& ofsX, float& ofsY)
 		// also make offset in draw dimensions range to prevent flicker
 		const int x = activeDispEnv.disp.x;
 		const int y = activeDispEnv.disp.y;
-		ofsX = activeDrawEnv.ofs[0] - activeDispEnv.disp.x;
+		ofsX = activeDrawEnv.ofs[0] - activeDispEnv.disp.x + g_anchorShift;
 		ofsY = activeDrawEnv.ofs[1] - activeDispEnv.disp.y;
 	}
 	else
@@ -545,7 +592,7 @@ static void WidenEdges(GrVertex* vertex, int count)
 {
 #if USE_SUBPIXEL_VERTICES
 	const int m = GR_WideMargin();
-	if (!m || !DrawEnvOnScreen(activeDrawEnv, activeDispEnv))
+	if (!m || g_anchorShift || !DrawEnvOnScreen(activeDrawEnv, activeDispEnv))
 		return;
 
 	for (int i = 0; i < count; i++)
@@ -919,6 +966,9 @@ void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 
 				uintptr_t currentPacket = basePacket;
 				const uintptr_t endPacket = basePacket + (tagLength + P_LEN) * sizeof(u_int);
+
+				// the packet's anchor, for its environment codes too (ParsePrimitive sets it for the rest)
+				g_anchorShift = AnchorShift(reinterpret_cast<void*>(basePacket));
 				int primLength = 0;
 #if USE_EXTENDED_PRIM_POINTERS
 				while (currentPacket < endPacket)
@@ -1610,6 +1660,11 @@ static int ProcessDrawEnvCode(const u_int code)
 
 			activeDrawEnv.clip.w -= activeDrawEnv.clip.x - 1;
 			activeDrawEnv.clip.h -= activeDrawEnv.clip.y - 1;
+
+			// an anchored area moves with its packets, unless it spans the display (which is not clipped)
+			if (g_anchorShift && (activeDrawEnv.clip.x > activeDispEnv.disp.x ||
+				activeDrawEnv.clip.x + activeDrawEnv.clip.w < activeDispEnv.disp.x + activeDispEnv.disp.w))
+				activeDrawEnv.clip.x += g_anchorShift;
 			break;
 		}
 		case 0x5:
@@ -1686,6 +1741,8 @@ static int ProcessPsyXPrims(P_TAG* polyTag)
 int ParsePrimitive(P_TAG* polyTag)
 {
 	const int primType = polyTag->code & 0xF0;
+
+	g_anchorShift = AnchorShift(polyTag);
 
 	int primLength = 0;
 

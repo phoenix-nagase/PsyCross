@@ -145,6 +145,15 @@ extern void PsyX_SetWideView(int on);
    what it projects past -margin and width + margin */
 extern int PsyX_GetWideMargin(void);
 
+/* An anchor: the packets in [start, end), drawn on screen with a wide view, moved by its margin to a
+   side, side < 0 the left and > 0 the right (0 clears it), with the drawing areas they set unless
+   an area spans the display: a HUD's corners kept in the window's. slot (0 to 31) names the range,
+   so that setting it again replaces it */
+extern void PsyX_Anchor_Set(int slot, const void* start, const void* end, int side);
+
+/* Anchors on or off (the default) */
+extern void PsyX_Anchor_Enable(int on);
+
 /* The picture kept to its aspect in the window, with black bars where it does not fill it: 4:3,
    or wider with a wide view. Off (the default), it fills the window */
 extern void PsyX_SetKeepAspect(int on);
