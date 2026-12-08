@@ -136,6 +136,19 @@ extern void PsyX_Subpixel_Enable(int on);
    off, across the screen, as on the console (the texture slides on large polygons up close) */
 extern void PsyX_Subpixel_Perspective(int on);
 
+/* A wide view: drawing on screen goes past the display's sides by as much as the window's width
+   allows at the display's 4:3 (the game projects and culls for it), and the window shows it. Off,
+   the display alone */
+extern void PsyX_SetWideView(int on);
+
+/* The columns the wide view adds on each side of the display now (0 without one): a game culls
+   what it projects past -margin and width + margin */
+extern int PsyX_GetWideMargin(void);
+
+/* The picture kept to its aspect in the window, with black bars where it does not fill it: 4:3,
+   or wider with a wide view. Off (the default), it fills the window */
+extern void PsyX_SetKeepAspect(int on);
+
 /* Of the polygons drawn since the start, how many were drawn in perspective, and how many in all */
 extern void PsyX_Subpixel_PerspectiveCounts(unsigned int* perspective, unsigned int* total);
 

@@ -211,6 +211,7 @@ inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, us
 	{
 		v->x = x + ofsX;
 		v->y = y + ofsY;
+		v->_p0 = 1;		// projected: in the 3D scene (WidenEdges)
 		if (g_subpixelPerspective)
 			v->w = z;
 		g_subpixelExact++;
@@ -536,6 +537,34 @@ void MakeTexcoordLineZero(GrVertex* vertex, unsigned char dither)
 	vertex[3].clut = 0;
 }
 
+// With a wide view (PsyX_SetWideView), an untextured shape none of whose corners was projected, drawn on
+// screen (a clear, a sky, a fade over the frame), has the corners at or past the display's sides moved out
+// by the margin, so it covers the margins as it covered the display. The 3D scene needs nothing: its
+// polygons are projected past the sides as they are
+static void WidenEdges(GrVertex* vertex, int count)
+{
+#if USE_SUBPIXEL_VERTICES
+	const int m = GR_WideMargin();
+	if (!m || !DrawEnvOnScreen(activeDrawEnv, activeDispEnv))
+		return;
+
+	for (int i = 0; i < count; i++)
+	{
+		if (vertex[i]._p0)
+			return;
+	}
+
+	const float w = (float)activeDispEnv.disp.w;
+	for (int i = 0; i < count; i++)
+	{
+		if (vertex[i].x <= 0.0f)
+			vertex[i].x -= m;
+		else if (vertex[i].x >= w)
+			vertex[i].x += m;
+	}
+#endif
+}
+
 void MakeTexcoordTriangleZero(GrVertex* vertex, unsigned char dither)
 {
 	const unsigned char bright = 1;
@@ -560,6 +589,8 @@ void MakeTexcoordTriangleZero(GrVertex* vertex, unsigned char dither)
 	vertex[2].dither = dither;
 	vertex[2].page = 0;
 	vertex[2].clut = 0;
+
+	WidenEdges(vertex, 3);
 }
 
 void MakeTexcoordQuadZero(GrVertex* vertex, unsigned char dither)
@@ -593,6 +624,8 @@ void MakeTexcoordQuadZero(GrVertex* vertex, unsigned char dither)
 	vertex[3].dither = dither;
 	vertex[3].page = 0;
 	vertex[3].clut = 0;
+
+	WidenEdges(vertex, 4);
 }
 
 void MakeColourNoShade(GrVertex* vertex, int n)
