@@ -3,6 +3,7 @@
 #include "psx/libetc.h"
 
 #include "../gpu/PsyX_GPU.h"
+#include "../gpu/PsyX_GPUDump.h"
 #include "PsyX/PsyX_render.h"
 #include "PsyX/PsyX_public.h"
 
@@ -25,6 +26,7 @@ void(*drawsync_callback)(void) = NULL;
 
 int ClearImage(RECT16* rect, u_char r, u_char g, u_char b)
 {
+	GPUDump_Clear(rect, r, g, b);
 	GR_ClearVRAM(rect->x, rect->y, rect->w, rect->h, r, g, b);
 
 	// TODO: clear all affected backbuffers
@@ -34,6 +36,7 @@ int ClearImage(RECT16* rect, u_char r, u_char g, u_char b)
 
 int ClearImage2(RECT16* rect, u_char r, u_char g, u_char b)
 {
+	GPUDump_Clear(rect, r, g, b);
 	GR_ClearVRAM(rect->x, rect->y, rect->w, rect->h, r, g, b);
 
 	// TODO: clear all affected backbuffers
@@ -63,12 +66,14 @@ int DrawSync(int mode)
 
 int LoadImage(RECT16* rect, u_long* p)
 {
+	GPUDump_Load(rect, (unsigned short*)p);
 	GR_CopyVRAM((unsigned short*)p, 0, 0, rect->w, rect->h, rect->x, rect->y);
 	return 0;
 }
 
 int LoadImage2(RECT16* rect, u_long* p)
 {
+	GPUDump_Load(rect, (unsigned short*)p);
 	GR_CopyVRAM((unsigned short*)p, 0, 0, rect->w, rect->h, rect->x, rect->y);
 
 	// simulate immediate mode
@@ -130,6 +135,7 @@ int MargePrim(void* p0, void* p1)
 
 int MoveImage(RECT16* rect, int x, int y)
 {
+	GPUDump_Move(rect, x, y);
 	GR_CopyVRAM(NULL, rect->x, rect->y, rect->w, rect->h, x, y);
 	return 0;
 }
@@ -167,6 +173,7 @@ int SetGraphDebug(int level)
 
 int StoreImage(RECT16* rect, u_long* p)
 {
+	GPUDump_Store(rect);
 	GR_ReadVRAM((unsigned short*)p, rect->x, rect->y, rect->w, rect->h);
 	return 0;
 }
@@ -226,6 +233,7 @@ u_long* ClearOTagR(u_long* ot, int n)
 
 void SetDispMask(int mask)
 {
+	GPUDump_DispMask(mask);
 	g_GPUDisabledState = (mask == 0);
 }
 
@@ -266,6 +274,7 @@ DISPENV* GetDispEnv(DISPENV* env)//(F)
 
 DISPENV* PutDispEnv(DISPENV* env)//To Finish
 {
+	GPUDump_DispEnv(env);
 	if (env->isinter != currentDispEnv.isinter ||
 		env->disp.y == currentDispEnv.disp.y)
 	{
@@ -310,6 +319,7 @@ DRAWENV* GetDrawEnv(DRAWENV* env)
 
 DRAWENV* PutDrawEnv(DRAWENV* env)//Guessed
 {
+	GPUDump_DrawEnv(env);
 	memcpy((char*)&activeDrawEnv, env, sizeof(DRAWENV));
 	return 0;
 }
@@ -418,6 +428,7 @@ void DrawOTagEnv(u_long* p, DRAWENV* env)
 
 void DrawOTag(u_long* p)
 {
+	GPUDump_OT(p, 0);
 	do
 	{
 		if (g_GPUDisabledState)
@@ -442,6 +453,7 @@ void DrawOTag(u_long* p)
  
 void DrawPrim(void* p)
 {
+	GPUDump_OT((u_long*)p, 1);
 	if (g_GPUDisabledState)
 	{
 		ClearSplits();

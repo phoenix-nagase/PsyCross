@@ -113,6 +113,20 @@ extern int PsyX_IsVirtualTime(void);
 /* The vblanks counted since the start, without the side effects of VSync */
 extern int PsyX_GetVBlanks(void);
 
+/* GPU dumps, in the format of https://github.com/ps1dev/standards (GPUDUMP.md),
+   which emulators replay: what the game sends the GPU from now on, as the
+   console's libgpu would send it, written to path for the next `vblanks`
+   vblanks. The dump starts with the state (the VRAM, the display's and the
+   drawing's). gameId, as "SLUS-00000", may be NULL. Returns 0 if the file
+   cannot be written. */
+extern int PsyX_GPUDump_Begin(const char* path, int vblanks, const char* gameId);
+
+/* 1 while a dump is recorded */
+extern int PsyX_GPUDump_Recording(void);
+
+/* Ends the dump now */
+extern void PsyX_GPUDump_End(void);
+
 /* Changes swap interval state */
 extern void PsyX_EnableSwapInterval(int enable);
 
