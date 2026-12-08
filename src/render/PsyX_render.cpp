@@ -83,9 +83,13 @@ int g_cfg_bilinearFiltering = 0;
 int vram_need_update = 1;
 int framebuffer_need_update = 0;
 
-// The screen's render target has this many columns of room on each side of VRAM's, for a wide view: drawing
-// on screen may go past the display's sides by the margin GR_WideMargin gives (PsyX_SetWideView)
-#define SCREEN_MARGIN	160
+// The screen's render target has g_screenMargin columns of room on each side of VRAM's, for a wide view:
+// drawing on screen may go past the display's sides by the margin GR_WideMargin gives (PsyX_SetWideView).
+// The room grows with the window's shape (GR_UpdateScreenTarget), from SCREEN_MARGIN_MIN
+#define SCREEN_MARGIN_MIN	160
+#define SCREEN_MARGIN_STEP	64
+static int g_screenMargin = SCREEN_MARGIN_MIN;
+#define SCREEN_MARGIN	g_screenMargin
 #define SCREEN_WIDTH	(VRAM_WIDTH + 2 * SCREEN_MARGIN)
 
 static void GR_UpdateScreenTarget();
@@ -1007,20 +1011,26 @@ extern "C" void PsyX_SetKeepAspect(int on)
 	g_keepAspect = on;
 }
 
+// The columns that fill the window's width on each side of a display of width w at its 4:3
+static int GR_FillMargin(int w)
+{
+	if (w <= 0 || g_windowHeight <= 0)
+		return 0;
+
+	const float wide = (float)w * ((float)g_windowWidth / (float)g_windowHeight) * 0.75f;
+	const int margin = (int)ceilf((wide - (float)w) * 0.5f);
+	return margin < 0 ? 0 : margin;
+}
+
 // The columns a wide view adds on each side of the display: as many as fill the window's width at the
 // display's 4:3, up to the room the render target has; 0 without a wide view
 int GR_WideMargin()
 {
-	if (!g_wideView || activeDispEnv.disp.w <= 0 || g_windowHeight <= 0)
+	if (!g_wideView)
 		return 0;
 
-	const float wide = (float)activeDispEnv.disp.w * ((float)g_windowWidth / (float)g_windowHeight) * 0.75f;
-	int margin = (int)ceilf((wide - (float)activeDispEnv.disp.w) * 0.5f);
-	if (margin < 0)
-		margin = 0;
-	if (margin > SCREEN_MARGIN)
-		margin = SCREEN_MARGIN;
-	return margin;
+	const int margin = GR_FillMargin(activeDispEnv.disp.w);
+	return margin > SCREEN_MARGIN ? SCREEN_MARGIN : margin;
 }
 
 GLuint		g_glScreenFramebuffer = 0;
@@ -1050,14 +1060,37 @@ static const char* screen_shader = R"(
 #endif
 )";
 
-// The scale that gives the window at least a pixel for each line of a 240-line display, as far as the GL allows
-static int GR_WantedScreenScale()
+// The largest texture and renderbuffer side the GL takes
+static int GR_MaxTargetSide()
 {
 	GLint maxTexture = 0, maxRenderbuffer = 0;
 	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
 	glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRenderbuffer);
+	return maxTexture < maxRenderbuffer ? maxTexture : maxRenderbuffer;
+}
 
-	int maxScale = (maxTexture < maxRenderbuffer ? maxTexture : maxRenderbuffer) / SCREEN_WIDTH;
+// The room a wide view needs in the window, for a 320-column display or the one shown, rounded up and never
+// less than the target has: the target grows for a wider window, and does not shrink back and forth
+static int GR_WantedScreenMargin()
+{
+	const int w = activeDispEnv.disp.w > 320 ? activeDispEnv.disp.w : 320;
+	int margin = GR_FillMargin(w);
+	margin = (margin + SCREEN_MARGIN_STEP - 1) / SCREEN_MARGIN_STEP * SCREEN_MARGIN_STEP;
+	if (margin < g_screenMargin)
+		margin = g_screenMargin;
+
+	// at the least a target of scale 1
+	const int most = (GR_MaxTargetSide() - VRAM_WIDTH) / 2;
+	if (margin > most)
+		margin = most > SCREEN_MARGIN_MIN ? most : SCREEN_MARGIN_MIN;
+	return margin;
+}
+
+// The scale that gives the window at least a pixel for each line of a 240-line display, as far as the GL allows
+// a target of margin columns of room on each side
+static int GR_WantedScreenScale(int margin)
+{
+	int maxScale = GR_MaxTargetSide() / (VRAM_WIDTH + 2 * margin);
 	if (maxScale > SCREEN_MAX_SCALE)
 		maxScale = SCREEN_MAX_SCALE;
 
@@ -1119,14 +1152,17 @@ static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, 
 		glDisable(GL_SCISSOR_TEST);
 }
 
-// Makes the screen's render target at the scale the window wants, keeping what it held
+// Makes the screen's render target at the scale and with the room the window wants, keeping what VRAM's
+// part of it held
 static void GR_UpdateScreenTarget()
 {
-	const int scale = GR_WantedScreenScale();
-	if (scale == g_screenScale)
+	const int margin = GR_WantedScreenMargin();
+	const int scale = GR_WantedScreenScale(margin);
+	if (scale == g_screenScale && margin == g_screenMargin)
 		return;
 
-	const int width = SCREEN_WIDTH * scale;
+	const int oldMargin = g_screenMargin;
+	const int width = (VRAM_WIDTH + 2 * margin) * scale;
 	const int height = VRAM_HEIGHT * scale;
 
 	TextureID texture;
@@ -1172,14 +1208,16 @@ static void GR_UpdateScreenTarget()
 
 	if (g_screenTexture)
 	{
-		// what the last one held, scaled
-		GR_SetViewPort(0, 0, width, height);
-		GR_DrawScreenTexture(g_screenTexture, 0.0f, 0.0f, 1.0f, 1.0f);
+		// what the last one held in VRAM's part, scaled
+		const float oldWidth = (float)(VRAM_WIDTH + 2 * oldMargin);
+		GR_SetViewPort(margin * scale, 0, VRAM_WIDTH * scale, height);
+		GR_DrawScreenTexture(g_screenTexture, (float)oldMargin / oldWidth, 0.0f, (float)VRAM_WIDTH / oldWidth, 1.0f);
 		GR_DestroyTexture(g_screenTexture);
 	}
 
 	g_screenTexture = texture;
 	g_screenScale = scale;
+	g_screenMargin = margin;
 }
 
 static void GR_InitialiseScreen()
