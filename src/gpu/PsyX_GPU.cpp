@@ -5,6 +5,7 @@
 #include "PsyX/PsyX_render.h"
 
 #include "../PsyX_main.h"
+#include "../gte/PsyX_GTE.h"
 
 #include <assert.h>
 #include <math.h>
@@ -201,6 +202,18 @@ void MakeLineArray(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, ushort gteidx)
 
 inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, ushort gteidx, int lookupOfs)
 {
+#if USE_SUBPIXEL_VERTICES
+	// a vertex at the whole pixel where the GTE projected one this frame or the last is drawn where
+	// that one fell
+	float x, y, z;
+	g_subpixelTotal++;
+	if (g_subpixelOn && Subpixel_Find(p[0], p[1], &x, &y, &z))
+	{
+		v->x = x + ofsX;
+		v->y = y + ofsY;
+		g_subpixelExact++;
+	}
+#endif
 #if USE_PGXP
 	uint lookup = PGXP_LOOKUP_VALUE(p[0], p[1]);
 

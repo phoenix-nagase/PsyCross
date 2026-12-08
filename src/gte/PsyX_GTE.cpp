@@ -375,6 +375,117 @@ int PGXP_GetCacheData(PGXPVData* out, uint lookup, ushort indexhint)
 
 #endif // USE_PGXP
 
+#if USE_SUBPIXEL_VERTICES
+// An open-addressed table of the frame's projections, by whole-pixel position. An entry belongs to
+// the frame it was written in; entries of frames before the last are free, so nothing is cleared.
+// Two vertices at the same whole-pixel position keep the later: one place for both, so polygons
+// that share a vertex still meet
+#define SUBPIXEL_BITS	15
+#define SUBPIXEL_PROBES	8
+
+typedef struct
+{
+	uint key, frame;
+	float x, y, z;
+} SubpixelEntry;
+
+static SubpixelEntry g_subpixel[1 << SUBPIXEL_BITS];
+static uint g_subpixelFrame = 2;
+int g_subpixelOn = 1;
+uint g_subpixelExact = 0, g_subpixelTotal = 0;
+
+static inline uint SubpixelKey(short sx, short sy)
+{
+	return (ushort)sx | ((uint)(ushort)sy << 16);
+}
+
+static inline uint SubpixelSlot(uint key)
+{
+	return (key * 0x9E3779B1u) >> (32 - SUBPIXEL_BITS);
+}
+
+static inline int SubpixelLive(const SubpixelEntry* e)
+{
+	return e->frame + 1 >= g_subpixelFrame;
+}
+
+void Subpixel_Store(short sx, short sy, float x, float y, float z)
+{
+	const uint key = SubpixelKey(sx, sy);
+	uint slot = SubpixelSlot(key);
+	SubpixelEntry* free = NULL;
+
+	for (int i = 0; i < SUBPIXEL_PROBES; i++, slot = (slot + 1) & ((1 << SUBPIXEL_BITS) - 1))
+	{
+		SubpixelEntry* e = &g_subpixel[slot];
+		if (SubpixelLive(e) && e->key == key)
+		{
+			free = e;
+			break;
+		}
+		if (!free && !SubpixelLive(e))
+			free = e;
+	}
+
+	// a full run of probes: the frame has more vertices than the table holds near here; this one
+	// is drawn at its whole pixel
+	if (!free)
+		return;
+
+	free->key = key;
+	free->frame = g_subpixelFrame;
+	free->x = x;
+	free->y = y;
+	free->z = z;
+}
+
+int Subpixel_Find(short sx, short sy, float* x, float* y, float* z)
+{
+	const uint key = SubpixelKey(sx, sy);
+	uint slot = SubpixelSlot(key);
+
+	for (int i = 0; i < SUBPIXEL_PROBES; i++, slot = (slot + 1) & ((1 << SUBPIXEL_BITS) - 1))
+	{
+		const SubpixelEntry* e = &g_subpixel[slot];
+		if (SubpixelLive(e) && e->key == key)
+		{
+			*x = e->x;
+			*y = e->y;
+			*z = e->z;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+void Subpixel_NextFrame(void)
+{
+	g_subpixelFrame++;
+}
+
+extern "C" void PsyX_Subpixel_Enable(int on)
+{
+	g_subpixelOn = on;
+}
+
+extern "C" void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total)
+{
+	*exact = g_subpixelExact;
+	*total = g_subpixelTotal;
+}
+#else
+extern "C" void PsyX_Subpixel_Enable(int on)
+{
+	(void)on;
+}
+
+extern "C" void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total)
+{
+	*exact = 0;
+	*total = 0;
+}
+#endif // USE_SUBPIXEL_VERTICES
+
 int GTE_RotTransPers(int idx, int lm)
 {
 	int h_over_sz3;
@@ -394,6 +505,27 @@ int GTE_RotTransPers(int idx, int lm)
 	C2_SXY1 = C2_SXY2;
 	C2_SX2 = Lm_G1(F((long long)C2_OFX + ((long long)C2_IR1 * h_over_sz3)) >> 16);
 	C2_SY2 = Lm_G2(F((long long)C2_OFY + ((long long)C2_IR2 * h_over_sz3)) >> 16);
+
+#if USE_SUBPIXEL_VERTICES
+	if (g_subpixelOn)
+	{
+		// the same projection without rounding: the camera-space point before its shift by 12,
+		// divided by its depth. A vertex the GTE clamped (too near, or off the screen's range) is
+		// left at its whole pixel
+		const double mx = (double)((long long)C2_TRX * 4096 + (long long)C2_R11 * VX(idx) + (long long)C2_R12 * VY(idx) + (long long)C2_R13 * VZ(idx));
+		const double my = (double)((long long)C2_TRY * 4096 + (long long)C2_R21 * VX(idx) + (long long)C2_R22 * VY(idx) + (long long)C2_R23 * VZ(idx));
+		const double mz = (double)((long long)C2_TRZ * 4096 + (long long)C2_R31 * VX(idx) + (long long)C2_R32 * VY(idx) + (long long)C2_R33 * VZ(idx));
+
+		if (mz >= (double)C2_H * 2048.0)
+		{
+			const double fx = (double)C2_OFX / 65536.0 + mx * (double)C2_H / mz;
+			const double fy = (double)C2_OFY / 65536.0 + my * (double)C2_H / mz;
+
+			if (fabs(fx - (C2_SX2 + 0.5)) < 1.0 && fabs(fy - (C2_SY2 + 0.5)) < 1.0)
+				Subpixel_Store(C2_SX2, C2_SY2, (float)fx, (float)fy, (float)(mz / 4096.0));
+		}
+	}
+#endif
 
 #if USE_PGXP
 	// perform the same but in floating point

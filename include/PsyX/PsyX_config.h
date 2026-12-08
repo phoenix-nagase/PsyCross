@@ -14,4 +14,12 @@
 #define USE_PGXP USE_EXTENDED_PRIM_POINTERS
 #endif
 
+// Sub-pixel vertices without PGXP: the GTE keeps, for each vertex it projects, where it fell
+// between pixels, under its whole-pixel position; a polygon's vertex at that position is drawn
+// where it fell. Rendering above the console's resolution then draws polygons where they are,
+// not snapped to its pixel grid. Works with either primitive layout (PsyX_Subpixel_* below)
+#ifndef USE_SUBPIXEL_VERTICES
+#define USE_SUBPIXEL_VERTICES 0
+#endif
+
 #endif // PSYX_CONFIG_H

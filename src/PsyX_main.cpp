@@ -7,6 +7,7 @@
 #include "PsyX/util/timer.h"
 
 #include "gpu/PsyX_GPU.h"
+#include "gte/PsyX_GTE.h"
 #include "pad/PsyX_pad.h"
 
 #include "platform.h"
@@ -914,6 +915,9 @@ void PsyX_EndScene()
 
 #if USE_PGXP
 	PGXP_ClearCache();
+#endif
+#if USE_SUBPIXEL_VERTICES
+	Subpixel_NextFrame();
 #endif
 
 	GR_EndScene();

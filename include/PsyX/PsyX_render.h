@@ -124,6 +124,8 @@ typedef struct
 #if USE_PGXP
 	float		x, y, page, clut;
 	float		z, scr_h, ofsX, ofsY;
+#elif USE_SUBPIXEL_VERTICES
+	float		x, y, page, clut;
 #else
 	short		x, y, page, clut;
 #endif

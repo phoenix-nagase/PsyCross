@@ -127,6 +127,14 @@ extern int PsyX_GPUDump_Recording(void);
 /* Ends the dump now */
 extern void PsyX_GPUDump_End(void);
 
+/* Sub-pixel vertices (USE_SUBPIXEL_VERTICES): on by default where built in. Off, polygons are
+   drawn at the whole pixels the game gives, as on the console */
+extern void PsyX_Subpixel_Enable(int on);
+
+/* Of the polygon vertices drawn since the start, how many were drawn where the GTE projected
+   them (exact) and how many in all */
+extern void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total);
+
 /* Changes swap interval state */
 extern void PsyX_EnableSwapInterval(int enable);
 
