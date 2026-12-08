@@ -667,6 +667,12 @@ const char* gpu_shader_32_rgba =
 		"	vec2 geom_ofs = vec2(0.5, 0.5);\n"\
 		"	vec4 fragPosition = (a_zw.y > 100.0 ? ofsMat * (Projection3D * vec4((a_position.xy + geom_ofs) * vec2(1.0,-1.0) * a_zw.y, a_zw.x, 1.0)) : (Projection * vec4(a_position.xy, 0.5, 1.0)));\n" \
 		"	gl_Position = fragPosition;\n"
+#elif USE_SUBPIXEL_VERTICES
+// a vertex with a depth (a_zw.x) has its position scaled by it: the same point once divided, and the
+// texture coordinates and colours between the vertices interpolated in perspective
+#	define GTE_PERSPECTIVE_CORRECTION \
+		"	gl_Position = Projection * vec4(a_position.xy, 0.0, 1.0);\n"\
+		"	if (a_zw.x > 0.0) gl_Position *= a_zw.x;\n"
 #else
 #	define GTE_PERSPECTIVE_CORRECTION \
 		"	gl_Position = Projection * vec4(a_position.xy, 0.0, 1.0);\n"
@@ -862,7 +868,7 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 	glBindAttribLocation(program, a_color, "a_color");
 	glBindAttribLocation(program, a_extra, "a_extra");
 
-#if USE_PGXP
+#if USE_PGXP || USE_SUBPIXEL_VERTICES
 	glBindAttribLocation(program, a_zw, "a_zw");
 #endif
 
@@ -2153,6 +2159,8 @@ void GR_BindVertexBuffer()
 #else
 #if USE_SUBPIXEL_VERTICES
 	glVertexAttribPointer(a_position, 4, GL_FLOAT, GL_FALSE, sizeof(GrVertex), &((GrVertex*)NULL)->x);
+	glVertexAttribPointer(a_zw, 1, GL_FLOAT, GL_FALSE, sizeof(GrVertex), &((GrVertex*)NULL)->w);
+	glEnableVertexAttribArray(a_zw);
 #else
 	glVertexAttribPointer(a_position, 4, GL_SHORT, GL_FALSE, sizeof(GrVertex), &((GrVertex*)NULL)->x);
 #endif

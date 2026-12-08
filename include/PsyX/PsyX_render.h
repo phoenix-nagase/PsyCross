@@ -126,6 +126,7 @@ typedef struct
 	float		z, scr_h, ofsX, ofsY;
 #elif USE_SUBPIXEL_VERTICES
 	float		x, y, page, clut;
+	float		w;			// the vertex's depth for textures in perspective, 0 for none
 #else
 	short		x, y, page, clut;
 #endif

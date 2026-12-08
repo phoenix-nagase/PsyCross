@@ -211,6 +211,8 @@ inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, us
 	{
 		v->x = x + ofsX;
 		v->y = y + ofsY;
+		if (g_subpixelPerspective)
+			v->w = z;
 		g_subpixelExact++;
 	}
 #endif
@@ -245,6 +247,25 @@ inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, us
 #endif
 }
 
+// textures in perspective across a polygon only when each of its corners has a depth; a polygon
+// partly in the GTE's table (or not at all) is drawn as the console draws them all
+static inline void PolygonDepths(GrVertex* vertex, int count)
+{
+#if USE_SUBPIXEL_VERTICES
+	g_subpixelPolygons++;
+	for (int i = 0; i < count; i++)
+	{
+		if (vertex[i].w <= 0.0f)
+		{
+			for (int j = 0; j < count; j++)
+				vertex[j].w = 0.0f;
+			return;
+		}
+	}
+	g_subpixelPerspectivePolygons++;
+#endif
+}
+
 void MakeVertexTriangle(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, VERTTYPE* p2, ushort gteidx)
 {
 	assert(p0);
@@ -268,6 +289,7 @@ void MakeVertexTriangle(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, VERTTYPE* 
 	ApplyVertexPGXP(&vertex[0], p0, ofsX, ofsY, gteidx, -2);
 	ApplyVertexPGXP(&vertex[1], p1, ofsX, ofsY, gteidx, -1);
 	ApplyVertexPGXP(&vertex[2], p2, ofsX, ofsY, gteidx, 0);
+	PolygonDepths(vertex, 3);
 
 	ScreenCoordsToEmulator(vertex, 3);
 }
@@ -300,6 +322,7 @@ void MakeVertexQuad(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, VERTTYPE* p2, 
 	ApplyVertexPGXP(&vertex[1], p1, ofsX, ofsY, gteidx, -2);
 	ApplyVertexPGXP(&vertex[2], p2, ofsX, ofsY, gteidx, -1);
 	ApplyVertexPGXP(&vertex[3], p3, ofsX, ofsY, gteidx, 0);
+	PolygonDepths(vertex, 4);
 
 	ScreenCoordsToEmulator(vertex, 4);
 }

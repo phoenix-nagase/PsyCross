@@ -15,10 +15,12 @@ extern unsigned int gte_leadingzerocount(unsigned int lzcs);
 /* Where each vertex the GTE projected fell between pixels, kept for this frame and the one before
    under its whole-pixel position (sx, sy): x and y in the same units, z the depth */
 extern int g_subpixelOn;
+extern int g_subpixelPerspective;
 extern void Subpixel_Store(short sx, short sy, float x, float y, float z);
 extern int Subpixel_Find(short sx, short sy, float* x, float* y, float* z);
 extern void Subpixel_NextFrame(void);
 extern unsigned int g_subpixelExact, g_subpixelTotal;
+extern unsigned int g_subpixelPerspectivePolygons, g_subpixelPolygons;
 #endif
 
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)

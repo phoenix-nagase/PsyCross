@@ -392,7 +392,9 @@ typedef struct
 static SubpixelEntry g_subpixel[1 << SUBPIXEL_BITS];
 static uint g_subpixelFrame = 2;
 int g_subpixelOn = 1;
+int g_subpixelPerspective = 1;
 uint g_subpixelExact = 0, g_subpixelTotal = 0;
+uint g_subpixelPerspectivePolygons = 0, g_subpixelPolygons = 0;
 
 static inline uint SubpixelKey(short sx, short sy)
 {
@@ -473,6 +475,17 @@ extern "C" void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total)
 	*exact = g_subpixelExact;
 	*total = g_subpixelTotal;
 }
+
+extern "C" void PsyX_Subpixel_Perspective(int on)
+{
+	g_subpixelPerspective = on;
+}
+
+extern "C" void PsyX_Subpixel_PerspectiveCounts(unsigned int* perspective, unsigned int* total)
+{
+	*perspective = g_subpixelPerspectivePolygons;
+	*total = g_subpixelPolygons;
+}
 #else
 extern "C" void PsyX_Subpixel_Enable(int on)
 {
@@ -482,6 +495,17 @@ extern "C" void PsyX_Subpixel_Enable(int on)
 extern "C" void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total)
 {
 	*exact = 0;
+	*total = 0;
+}
+
+extern "C" void PsyX_Subpixel_Perspective(int on)
+{
+	(void)on;
+}
+
+extern "C" void PsyX_Subpixel_PerspectiveCounts(unsigned int* perspective, unsigned int* total)
+{
+	*perspective = 0;
 	*total = 0;
 }
 #endif // USE_SUBPIXEL_VERTICES

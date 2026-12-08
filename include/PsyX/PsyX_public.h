@@ -131,6 +131,14 @@ extern void PsyX_GPUDump_End(void);
    drawn at the whole pixels the game gives, as on the console */
 extern void PsyX_Subpixel_Enable(int on);
 
+/* Textures in perspective with sub-pixel vertices: on by default. A polygon whose corners all
+   have their depth in the GTE's table has its texture and colours interpolated in perspective;
+   off, across the screen, as on the console (the texture slides on large polygons up close) */
+extern void PsyX_Subpixel_Perspective(int on);
+
+/* Of the polygons drawn since the start, how many were drawn in perspective, and how many in all */
+extern void PsyX_Subpixel_PerspectiveCounts(unsigned int* perspective, unsigned int* total);
+
 /* Of the polygon vertices drawn since the start, how many were drawn where the GTE projected
    them (exact) and how many in all */
 extern void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total);
