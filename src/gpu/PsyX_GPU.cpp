@@ -74,7 +74,7 @@ void ClearSplits()
 	currentSplitDebugText = nullptr;
 	g_vertexIndex = 0;
 	g_splitIndex = 0;
-	g_splits[0].texFormat = (TexFormat)0xFFFF;
+	g_splits[0].texFormat = TF_NONE;
 }
 
 // Is the drawing environment's area on the screen?

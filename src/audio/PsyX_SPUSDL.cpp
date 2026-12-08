@@ -173,7 +173,7 @@ static void Voice_EnvStep(SPUVoice* v, int rate, int decreasing, int exponential
 	int step = decreasing ? -8 + (rate & 3) : 7 - (rate & 3);
 	int cycles = 1 << (shift > 11 ? shift - 11 : 0);
 
-	step <<= (shift < 11 ? 11 - shift : 0);
+	step *= 1 << (shift < 11 ? 11 - shift : 0);	// a multiple: step may be negative
 
 	if (exponential)
 	{

@@ -162,7 +162,9 @@ typedef enum
 	TF_8_BIT,
 	TF_16_BIT,
 
-	TF_32_BIT_RGBA		// custom texture
+	TF_32_BIT_RGBA,		// custom texture
+
+	TF_NONE = 0xFFFF	// no texture yet (the first split)
 } TexFormat;
 
 
