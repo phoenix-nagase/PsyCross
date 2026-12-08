@@ -454,11 +454,22 @@ void PsyX_GetWindowName(char* buffer)
 }
 
 FILE* g_logStream = NULL;
+static int g_logGiven = 0;
+
+void PsyX_Log_SetFile(void* file)
+{
+	g_logStream = (FILE*)file;
+	g_logGiven = file != NULL;
+}
 
 // intialise logging
 void PsyX_Log_Initialise()
 {
 	char appLogFilename[128];
+
+	if (g_logGiven)
+		return;
+
 	sprintf(appLogFilename, "%s.log", g_appNameStr);
 
 	g_logStream = fopen(appLogFilename, "wb");
@@ -471,10 +482,13 @@ void PsyX_Log_Finalise()
 {
 	PsyX_Log_Warning("---- LOG CLOSED ----\n");
 
-	if (g_logStream)
+	if (g_logStream && g_logGiven)
+		fflush(g_logStream);
+	else if (g_logStream)
 		fclose(g_logStream);
 
 	g_logStream = NULL;
+	g_logGiven = 0;
 }
 
 void PsyX_Log_Flush()
@@ -628,8 +642,14 @@ void PrintMessageToOutput(SpewType_t spewtype, char const* pMsgFormat, va_list a
 	printf(pTempBuffer);
 #endif
 
-	if(g_logStream)
-		fprintf(g_logStream, pTempBuffer);
+	// A warning or an error is in the file at once, should the program then
+	// stop without closing it.
+	if (g_logStream)
+	{
+		fputs(pTempBuffer, g_logStream);
+		if (spewtype == SPEW_WARNING || spewtype == SPEW_ERROR)
+			fflush(g_logStream);
+	}
 }
 
 void PsyX_Log(const char* fmt, ...)

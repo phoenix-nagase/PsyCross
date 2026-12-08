@@ -28,6 +28,11 @@ extern void PsyX_Log_Warning(const char* fmt, ...);
 extern void PsyX_Log_Error(const char* fmt, ...);
 extern void PsyX_Log_Success(const char* fmt, ...);
 
+/* The log's file, given by the application before PsyX_Initialise (a FILE
+   *, open for writing): the log is written there instead of to the file
+   named after the application, and left open at the shutdown. */
+extern void PsyX_Log_SetFile(void* file);
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
 #endif
