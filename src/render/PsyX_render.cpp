@@ -84,14 +84,17 @@ int g_cfg_bilinearFiltering = 0;
 int vram_need_update = 1;
 int framebuffer_need_update = 0;
 
-// The screen's render target has g_screenMargin columns of room on each side of VRAM's, for a wide view:
-// drawing on screen may go past the display's sides by the margin GR_WideMargin gives (PsyX_SetWideView).
-// The room grows with the window's shape (GR_UpdateScreenTarget), from SCREEN_MARGIN_MIN
+// The screen's render target has g_screenMargin columns of room on each side of VRAM's and g_screenRows rows
+// above and below it, for a wide view: drawing on screen may go past the display's sides by the margin
+// GR_WideMargin gives, or past its top and bottom by the rows GR_TallMargin gives (PsyX_SetWideView). The
+// room grows with the window's shape (GR_UpdateScreenTarget), from SCREEN_MARGIN_MIN columns and no rows
 #define SCREEN_MARGIN_MIN	160
 #define SCREEN_MARGIN_STEP	64
 static int g_screenMargin = SCREEN_MARGIN_MIN;
+static int g_screenRows = 0;
 #define SCREEN_MARGIN	g_screenMargin
 #define SCREEN_WIDTH	(VRAM_WIDTH + 2 * SCREEN_MARGIN)
+#define SCREEN_HEIGHT	(VRAM_HEIGHT + 2 * g_screenRows)
 
 static void GR_UpdateScreenTarget();
 static void GR_BindScreen();
@@ -469,7 +472,7 @@ void GR_BeginScene()
 	// drawing on screen is to the screen's render target (the window's size may have changed its scale)
 	GR_UpdateScreenTarget();
 	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
-	GR_ClearRect(0, 0, SCREEN_WIDTH * g_screenScale, VRAM_HEIGHT * g_screenScale, 0.0f, 0.0f, 0.0f, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	GR_ClearRect(0, 0, SCREEN_WIDTH * g_screenScale, SCREEN_HEIGHT * g_screenScale, 0.0f, 0.0f, 0.0f, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 	GR_BindScreen();
 #endif
 
@@ -1001,10 +1004,16 @@ extern "C" void PsyX_SetWideView(int on)
 }
 
 int GR_WideMargin();
+int GR_TallMargin();
 
 extern "C" int PsyX_GetWideMargin(void)
 {
 	return GR_WideMargin();
+}
+
+extern "C" int PsyX_GetTallMargin(void)
+{
+	return GR_TallMargin();
 }
 
 extern "C" void PsyX_SetKeepAspect(int on)
@@ -1023,6 +1032,18 @@ static int GR_FillMargin(int w)
 	return margin < 0 ? 0 : margin;
 }
 
+// The rows that fill a window taller than 4:3 above and below a display of height h, its width filling the
+// window's
+static int GR_FillRows(int h)
+{
+	if (h <= 0 || g_windowWidth <= 0)
+		return 0;
+
+	const float tall = (float)h * ((float)g_windowHeight / (float)g_windowWidth) * (4.0f / 3.0f);
+	const int rows = (int)ceilf((tall - (float)h) * 0.5f);
+	return rows < 0 ? 0 : rows;
+}
+
 // The columns a wide view adds on each side of the display: as many as fill the window's width at the
 // display's 4:3, up to the room the render target has; 0 without a wide view
 int GR_WideMargin()
@@ -1032,6 +1053,18 @@ int GR_WideMargin()
 
 	const int margin = GR_FillMargin(activeDispEnv.disp.w);
 	return margin > SCREEN_MARGIN ? SCREEN_MARGIN : margin;
+}
+
+// The rows a wide view adds above and below the display in a window taller than 4:3, which keeps the
+// display's width across the window's: as many as fill its height, up to the room the render target has;
+// 0 without a wide view or in a window 4:3 or wider
+int GR_TallMargin()
+{
+	if (!g_wideView)
+		return 0;
+
+	const int rows = GR_FillRows(activeDispEnv.disp.h);
+	return rows > g_screenRows ? g_screenRows : rows;
 }
 
 GLuint		g_glScreenFramebuffer = 0;
@@ -1087,15 +1120,35 @@ static int GR_WantedScreenMargin()
 	return margin;
 }
 
-// The scale that gives the window at least a pixel for each line of a 240-line display, as far as the GL allows
-// a target of margin columns of room on each side
-static int GR_WantedScreenScale(int margin)
+// The rows of room a wide view needs in a window taller than 4:3, for a 240-line display or the one shown,
+// as the columns (GR_WantedScreenMargin)
+static int GR_WantedScreenRows()
+{
+	const int h = activeDispEnv.disp.h > 240 ? activeDispEnv.disp.h : 240;
+	int rows = GR_FillRows(h);
+	rows = (rows + SCREEN_MARGIN_STEP - 1) / SCREEN_MARGIN_STEP * SCREEN_MARGIN_STEP;
+	if (rows < g_screenRows)
+		rows = g_screenRows;
+
+	const int most = (GR_MaxTargetSide() - VRAM_HEIGHT) / 2;
+	if (rows > most)
+		rows = most > 0 ? most : 0;
+	return rows;
+}
+
+// The scale that gives the window at least a pixel for each line it shows of a 240-line display (more than 240
+// with a wide view's rows), as far as the GL allows a target of margin columns and rows rows of room
+static int GR_WantedScreenScale(int margin, int rows)
 {
 	int maxScale = GR_MaxTargetSide() / (VRAM_WIDTH + 2 * margin);
+	const int maxScaleH = GR_MaxTargetSide() / (VRAM_HEIGHT + 2 * rows);
+	if (maxScale > maxScaleH)
+		maxScale = maxScaleH;
 	if (maxScale > SCREEN_MAX_SCALE)
 		maxScale = SCREEN_MAX_SCALE;
 
-	int scale = (g_windowHeight + 239) / 240;
+	const int lines = 240 + (g_wideView ? 2 * GR_FillRows(240) : 0);
+	int scale = (g_windowHeight + lines - 1) / lines;
 	if (scale > maxScale)
 		scale = maxScale;
 	if (scale < 1)
@@ -1158,13 +1211,15 @@ static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, 
 static void GR_UpdateScreenTarget()
 {
 	const int margin = GR_WantedScreenMargin();
-	const int scale = GR_WantedScreenScale(margin);
-	if (scale == g_screenScale && margin == g_screenMargin)
+	const int rows = GR_WantedScreenRows();
+	const int scale = GR_WantedScreenScale(margin, rows);
+	if (scale == g_screenScale && margin == g_screenMargin && rows == g_screenRows)
 		return;
 
 	const int oldMargin = g_screenMargin;
+	const int oldRows = g_screenRows;
 	const int width = (VRAM_WIDTH + 2 * margin) * scale;
-	const int height = VRAM_HEIGHT * scale;
+	const int height = (VRAM_HEIGHT + 2 * rows) * scale;
 
 	TextureID texture;
 	glGenTextures(1, &texture);
@@ -1211,14 +1266,17 @@ static void GR_UpdateScreenTarget()
 	{
 		// what the last one held in VRAM's part, scaled
 		const float oldWidth = (float)(VRAM_WIDTH + 2 * oldMargin);
-		GR_SetViewPort(margin * scale, 0, VRAM_WIDTH * scale, height);
-		GR_DrawScreenTexture(g_screenTexture, (float)oldMargin / oldWidth, 0.0f, (float)VRAM_WIDTH / oldWidth, 1.0f);
+		const float oldHeight = (float)(VRAM_HEIGHT + 2 * oldRows);
+		GR_SetViewPort(margin * scale, rows * scale, VRAM_WIDTH * scale, VRAM_HEIGHT * scale);
+		GR_DrawScreenTexture(g_screenTexture, (float)oldMargin / oldWidth, (float)oldRows / oldHeight,
+			(float)VRAM_WIDTH / oldWidth, (float)VRAM_HEIGHT / oldHeight);
 		GR_DestroyTexture(g_screenTexture);
 	}
 
 	g_screenTexture = texture;
 	g_screenScale = scale;
 	g_screenMargin = margin;
+	g_screenRows = rows;
 }
 
 static void GR_InitialiseScreen()
@@ -1242,7 +1300,7 @@ static void GR_ScreenRect(int x, int y, int w, int h, int* sx, int* sy, int* sw,
 {
 	const int s = g_screenScale;
 	*sx = (x + SCREEN_MARGIN) * s;
-	*sy = (VRAM_HEIGHT - y - h) * s;
+	*sy = (VRAM_HEIGHT - y - h + g_screenRows) * s;
 	*sw = w * s;
 	*sh = h * s;
 }
@@ -1251,8 +1309,9 @@ static void GR_ScreenRect(int x, int y, int w, int h, int* sx, int* sy, int* sw,
 static void GR_BindScreen()
 {
 	const int m = GR_WideMargin();
+	const int r = GR_TallMargin();
 	int x, y, w, h;
-	GR_ScreenRect(activeDispEnv.disp.x - m, activeDispEnv.disp.y, activeDispEnv.disp.w + 2 * m, activeDispEnv.disp.h, &x, &y, &w, &h);
+	GR_ScreenRect(activeDispEnv.disp.x - m, activeDispEnv.disp.y - r, activeDispEnv.disp.w + 2 * m, activeDispEnv.disp.h + 2 * r, &x, &y, &w, &h);
 
 	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 	GR_SetViewPort(x, y, w, h);
@@ -1273,12 +1332,15 @@ static void GR_ShowScreen()
 	else
 	{
 		const int m = GR_WideMargin();
+		const int r = GR_TallMargin();
 		const int dx = activeDispEnv.disp.x - m;
 		const int dw = activeDispEnv.disp.w + 2 * m;
+		const int dy = activeDispEnv.disp.y - r;
+		const int dh = activeDispEnv.disp.h + 2 * r;
 
 		if (g_keepAspect)
 		{
-			const float aspect = 4.0f / 3.0f * (float)dw / (float)activeDispEnv.disp.w;
+			const float aspect = 4.0f / 3.0f * ((float)dw / (float)activeDispEnv.disp.w) / ((float)dh / (float)activeDispEnv.disp.h);
 			int w = g_windowWidth, h = g_windowHeight;
 			if ((float)w > (float)h * aspect)
 				w = (int)lroundf((float)h * aspect);
@@ -1291,9 +1353,9 @@ static void GR_ShowScreen()
 
 		GR_DrawScreenTexture(g_screenTexture,
 			(float)(dx + SCREEN_MARGIN) / SCREEN_WIDTH,
-			(float)(VRAM_HEIGHT - activeDispEnv.disp.y - activeDispEnv.disp.h) / VRAM_HEIGHT,
+			(float)(VRAM_HEIGHT - dy - dh + g_screenRows) / SCREEN_HEIGHT,
 			(float)dw / SCREEN_WIDTH,
-			(float)activeDispEnv.disp.h / VRAM_HEIGHT);
+			(float)dh / SCREEN_HEIGHT);
 
 		GR_SetViewPort(0, 0, g_windowWidth, g_windowHeight);
 	}
@@ -1757,12 +1819,18 @@ void GR_Clear(int x, int y, int w, int h, unsigned char r, unsigned char g, unsi
 	GLint bound = 0;
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
 
-	// a clear across the display's width clears a wide view's margins too
+	// a clear across the display's width or height clears a wide view's margins on those sides too
 	const int m = GR_WideMargin();
 	if (m && x <= activeDispEnv.disp.x && x + w >= activeDispEnv.disp.x + activeDispEnv.disp.w)
 	{
 		x -= m;
 		w += 2 * m;
+	}
+	const int rows = GR_TallMargin();
+	if (rows && y <= activeDispEnv.disp.y && y + h >= activeDispEnv.disp.y + activeDispEnv.disp.h)
+	{
+		y -= rows;
+		h += 2 * rows;
 	}
 
 	int sx, sy, sw, sh;
@@ -1925,9 +1993,10 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 		GR_Ortho2D(-0.5f * emuScreenAspect * PSX_SCREEN_ASPECT, 0.5f * emuScreenAspect * PSX_SCREEN_ASPECT, 0.5f, -0.5f, -1.0f, 1.0f);
 		GR_Perspective3D(perspectiveFOV, 1.0f, 1.0f / (emuScreenAspect * PSX_SCREEN_ASPECT), perspectiveZNear, perspectiveZFar);
 #else
-		// the display's columns in the middle of the viewport, a wide view's margins beside them (GR_BindScreen)
+		// the display in the middle of the viewport, a wide view's margins beside, above and below it (GR_BindScreen)
 		const int m = GR_WideMargin();
-		GR_Ortho2D(-m, activeDispEnv.disp.w + m, activeDispEnv.disp.h, 0, -1.0f, 1.0f);
+		const int r = GR_TallMargin();
+		GR_Ortho2D(-m, activeDispEnv.disp.w + m, activeDispEnv.disp.h + r, -r, -1.0f, 1.0f);
 #endif
 	}
 
