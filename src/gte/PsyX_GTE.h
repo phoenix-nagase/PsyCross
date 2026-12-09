@@ -21,6 +21,12 @@ extern int Subpixel_Find(short sx, short sy, float* x, float* y, float* z);
 // and the other vertex at that pixel this frame, z2 0 for none
 extern int Subpixel_FindBoth(short sx, short sy, float* x, float* y, float* z, float* x2, float* y2, float* z2);
 extern void Subpixel_NextFrame(void);
+// a translation to the sub-pixel for the projections that follow (PsyX_GTE_SetPreciseTranslation),
+// in place of the GTE's in the vertices' sub-pixel places; dropped when the game sets the GTE's
+extern int g_preciseTr;
+// and the game's own place for each vertex (PsyX_GTE_SetPreciseVertex), NULL for none; both dropped when
+// the game sets the GTE's rotation or translation
+extern void (*g_preciseVertex)(const short v[3], double out[3]);
 extern unsigned int g_subpixelExact, g_subpixelTotal;
 extern unsigned int g_subpixelPerspectivePolygons, g_subpixelPolygons, g_subpixelPartialPolygons;
 #endif

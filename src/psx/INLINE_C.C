@@ -142,6 +142,12 @@ void CTC2(unsigned int value, int reg) {
 	}
 
 	gteRegs.CP2C.p[reg].d = value;
+#if USE_SUBPIXEL_VERTICES
+	if (reg >= 5 && reg <= 7)
+		g_preciseTr = 0;
+	if (reg <= 7)
+		g_preciseVertex = NULL;
+#endif
 }
 
 void CTC2_S(int value, int reg) {
@@ -164,6 +170,12 @@ void CTC2_S(int value, int reg) {
 	}
 
 	gteRegs.CP2C.p[reg].sd = value;
+#if USE_SUBPIXEL_VERTICES
+	if (reg >= 5 && reg <= 7)
+		g_preciseTr = 0;
+	if (reg <= 7)
+		g_preciseVertex = NULL;
+#endif
 }
 
 unsigned int CFC2(int reg)

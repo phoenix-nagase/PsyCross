@@ -131,6 +131,28 @@ extern void PsyX_GPUDump_End(void);
    drawn at the whole pixels the game gives, as on the console */
 extern void PsyX_Subpixel_Enable(int on);
 
+/* Where a vertex the game placed on the screen itself, not through the GTE's projection (a sky or
+   a horizon drawn flat), falls between pixels this frame: drawn at (x, y) where the game's packets
+   have it at (sx, sy), as the GTE's projections are, but still flat (no depth; a wide view widens a
+   shape of such vertices as it widens one of whole pixels) */
+extern void PsyX_Subpixel_Place(short sx, short sy, float x, float y);
+
+/* A translation to the sub-pixel for the GTE's projections that follow, in its translation's units
+   (TRX, TRY, TRZ): the vertices' sub-pixel places are projected with it, the whole pixels the game
+   reads with the GTE's own. For a game that works its translation out from a place it rounds (a
+   camera's, to the units of its vertices): the rounding moves every vertex it places, and moves
+   them by a different fraction each frame. Dropped when the game sets the GTE's translation */
+extern void PsyX_GTE_SetPreciseTranslation(double x, double y, double z);
+
+/* For a game that bends what it draws as a whole by its middle (an earth's curve given each cell of
+   ground by its middle's distance): where it places each vertex of the GTE's projections that follow
+   itself, so that a vertex two such shapes share falls at one place between pixels. place gets the
+   vertex as the GTE does and gives the point in the camera's space, in the translation's units (as
+   the translation plus the rotated vertex over 4096). Dropped when the game sets the GTE's rotation
+   or translation; NULL for none */
+typedef void (*PsyX_PreciseVertex)(const short v[3], double out[3]);
+extern void PsyX_GTE_SetPreciseVertex(PsyX_PreciseVertex place);
+
 /* Textures in perspective with sub-pixel vertices: on by default. A polygon whose corners all
    have their depth in the GTE's table has its texture and colours interpolated in perspective;
    off, across the screen, as on the console (the texture slides on large polygons up close) */

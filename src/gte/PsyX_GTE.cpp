@@ -393,9 +393,12 @@ typedef struct
 	float x2, y2, z2;	// the other vertex at that pixel this frame, z2 0 for none
 } SubpixelEntry;
 
-// the same depth, as a vertex projected again
+// the same depth, as a vertex projected again; a vertex placed flat on the screen (PsyX_Subpixel_Place)
+// has none, -1, the same as another's
 static inline int SubpixelSameDepth(float a, float b)
 {
+	if (a < 0.0f || b < 0.0f)
+		return a < 0.0f && b < 0.0f;
 	return fabsf(a - b) <= 0.02f * fmaxf(a, b);
 }
 
@@ -444,6 +447,17 @@ void Subpixel_Store(short sx, short sy, float x, float y, float z)
 	if (!free)
 		return;
 
+	// a vertex placed flat (depth -1) gives way to a projected one at the same pixel this frame
+	if (free->key == key && free->frame == g_subpixelFrame && (free->z < 0.0f) != (z < 0.0f))
+	{
+		if (z < 0.0f)
+			return;
+		free->z2 = 0.0f;
+		free->x = x;
+		free->y = y;
+		free->z = z;
+		return;
+	}
 	if (free->key == key && free->frame == g_subpixelFrame && !SubpixelSameDepth(free->z, z))
 	{
 		// another vertex at this pixel this frame: kept as the other, unless it is the other again
@@ -507,9 +521,31 @@ void Subpixel_NextFrame(void)
 	g_subpixelFrame++;
 }
 
+int g_preciseTr = 0;
+static double g_preciseTrX, g_preciseTrY, g_preciseTrZ;
+void (*g_preciseVertex)(const short v[3], double out[3]) = NULL;
+
+extern "C" void PsyX_GTE_SetPreciseVertex(void (*place)(const short v[3], double out[3]))
+{
+	g_preciseVertex = place;
+}
+
+extern "C" void PsyX_GTE_SetPreciseTranslation(double x, double y, double z)
+{
+	g_preciseTrX = x;
+	g_preciseTrY = y;
+	g_preciseTrZ = z;
+	g_preciseTr = 1;
+}
+
 extern "C" void PsyX_Subpixel_Enable(int on)
 {
 	g_subpixelOn = on;
+}
+
+extern "C" void PsyX_Subpixel_Place(short sx, short sy, float x, float y)
+{
+	Subpixel_Store(sx, sy, x, y, -1.0f);
 }
 
 extern "C" void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total)
@@ -534,6 +570,26 @@ extern "C" void PsyX_Subpixel_PerspectiveCounts(unsigned int* perspective, unsig
 	*total = g_subpixelPolygons;
 }
 #else
+extern "C" void PsyX_GTE_SetPreciseVertex(void (*place)(const short v[3], double out[3]))
+{
+	(void)place;
+}
+
+extern "C" void PsyX_Subpixel_Place(short sx, short sy, float x, float y)
+{
+	(void)sx;
+	(void)sy;
+	(void)x;
+	(void)y;
+}
+
+extern "C" void PsyX_GTE_SetPreciseTranslation(double x, double y, double z)
+{
+	(void)x;
+	(void)y;
+	(void)z;
+}
+
 extern "C" void PsyX_Subpixel_Enable(int on)
 {
 	(void)on;
@@ -592,9 +648,31 @@ int GTE_RotTransPers(int idx, int lm)
 		// distance from the middle over the depth, more than one near the camera. Within that it
 		// is the same vertex; a vertex of the near ground or a building otherwise left out leaves
 		// its polygons drawn as the console draws them on some frames and not on others
-		const double mx = (double)((long long)C2_TRX * 4096 + (long long)C2_R11 * VX(idx) + (long long)C2_R12 * VY(idx) + (long long)C2_R13 * VZ(idx));
-		const double my = (double)((long long)C2_TRY * 4096 + (long long)C2_R21 * VX(idx) + (long long)C2_R22 * VY(idx) + (long long)C2_R23 * VZ(idx));
-		const double mz = (double)((long long)C2_TRZ * 4096 + (long long)C2_R31 * VX(idx) + (long long)C2_R32 * VY(idx) + (long long)C2_R33 * VZ(idx));
+		const double gx = (double)C2_TRX * 4096.0 + (double)((long long)C2_R11 * VX(idx) + (long long)C2_R12 * VY(idx) + (long long)C2_R13 * VZ(idx));
+		const double gy = (double)C2_TRY * 4096.0 + (double)((long long)C2_R21 * VX(idx) + (long long)C2_R22 * VY(idx) + (long long)C2_R23 * VZ(idx));
+		const double gz = (double)C2_TRZ * 4096.0 + (double)((long long)C2_R31 * VX(idx) + (long long)C2_R32 * VY(idx) + (long long)C2_R33 * VZ(idx));
+		double mx = gx, my = gy, mz = gz;
+		if (g_preciseVertex)
+		{
+			// the point the game places this vertex at itself (one it bends as a whole the GTE
+			// bends only by its middle)
+			const short v[3] = { (short)VX(idx), (short)VY(idx), (short)VZ(idx) };
+			double p[3];
+			g_preciseVertex(v, p);
+			mx = p[0] * 4096.0;
+			my = p[1] * 4096.0;
+			mz = p[2] * 4096.0;
+		}
+		else if (g_preciseTr)
+		{
+			// the translation to the sub-pixel the game gave for these vertices (the rounding of a
+			// translation worked out from the camera's place moves every vertex it places)
+			mx += (g_preciseTrX - C2_TRX) * 4096.0;
+			my += (g_preciseTrY - C2_TRY) * 4096.0;
+			mz += (g_preciseTrZ - C2_TRZ) * 4096.0;
+		}
+		// how far that moves the point from the GTE's, which the whole pixel was projected with
+		const double off = fmax(fmax(fabs(mx - gx), fabs(my - gy)), fabs(mz - gz)) / 4096.0;
 
 		if (mz >= (double)C2_H * 2048.0)
 		{
@@ -603,7 +681,7 @@ int GTE_RotTransPers(int idx, int lm)
 
 			const double sz = mz / 4096.0;
 			const double cx = fabs(fx - (double)C2_OFX / 65536.0), cy = fabs(fy - (double)C2_OFY / 65536.0);
-			const double slack = 1.5 + ((double)C2_H + (cx > cy ? cx : cy)) / sz;
+			const double slack = 1.5 + (1.0 + off) * ((double)C2_H + (cx > cy ? cx : cy)) / sz;
 
 			if (fabs(fx - (C2_SX2 + 0.5)) < slack && fabs(fy - (C2_SY2 + 0.5)) < slack)
 				Subpixel_Store(C2_SX2, C2_SY2, (float)fx, (float)fy, (float)sz);

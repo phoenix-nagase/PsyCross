@@ -401,16 +401,21 @@ inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, us
 	{
 		v->x = x + ofsX;
 		v->y = y + ofsY;
-		v->_p0 = 1;		// projected: in the 3D scene (WidenEdges)
-		if (g_subpixelPerspective)
-			v->w = z;
+		// projected: in the 3D scene (WidenEdges), its depth for the texture's perspective; a vertex
+		// placed flat on the screen (PsyX_Subpixel_Place, depth -1) has neither
+		if (z >= 0.0f)
+		{
+			v->_p0 = 1;
+			if (g_subpixelPerspective)
+				v->w = z;
+		}
 		g_subpixelExact++;
 		if (g_subpixelOther < 4)
 		{
 			SubpixelOther* o = &g_subpixelOthers[g_subpixelOther];
 			o->x = x2 + ofsX;
 			o->y = y2 + ofsY;
-			o->z = z2;
+			o->z = z >= 0.0f && z2 > 0.0f ? z2 : 0.0f;
 		}
 	}
 	else if (g_subpixelOther < 4)
