@@ -18,9 +18,11 @@ extern int g_subpixelOn;
 extern int g_subpixelPerspective;
 extern void Subpixel_Store(short sx, short sy, float x, float y, float z);
 extern int Subpixel_Find(short sx, short sy, float* x, float* y, float* z);
+// and the other vertex at that pixel this frame, z2 0 for none
+extern int Subpixel_FindBoth(short sx, short sy, float* x, float* y, float* z, float* x2, float* y2, float* z2);
 extern void Subpixel_NextFrame(void);
 extern unsigned int g_subpixelExact, g_subpixelTotal;
-extern unsigned int g_subpixelPerspectivePolygons, g_subpixelPolygons;
+extern unsigned int g_subpixelPerspectivePolygons, g_subpixelPolygons, g_subpixelPartialPolygons;
 #endif
 
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)

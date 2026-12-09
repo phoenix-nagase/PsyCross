@@ -362,14 +362,26 @@ void MakeLineArray(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, ushort gteidx)
 	ScreenCoordsToEmulator(vertex, 4);
 }
 
+#if USE_SUBPIXEL_VERTICES
+// The other vertex the GTE's table has at each corner of the polygon being made (Subpixel_FindBoth),
+// in the order of the corners: z 0 for none
+typedef struct
+{
+	float x, y, z;
+} SubpixelOther;
+
+static SubpixelOther g_subpixelOthers[4];
+static int g_subpixelOther;
+#endif
+
 inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, ushort gteidx, int lookupOfs)
 {
 #if USE_SUBPIXEL_VERTICES
 	// a vertex at the whole pixel where the GTE projected one this frame or the last is drawn where
 	// that one fell
-	float x, y, z;
+	float x, y, z, x2, y2, z2;
 	g_subpixelTotal++;
-	if (g_subpixelOn && Subpixel_Find(p[0], p[1], &x, &y, &z))
+	if (g_subpixelOn && Subpixel_FindBoth(p[0], p[1], &x, &y, &z, &x2, &y2, &z2))
 	{
 		v->x = x + ofsX;
 		v->y = y + ofsY;
@@ -377,7 +389,19 @@ inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, us
 		if (g_subpixelPerspective)
 			v->w = z;
 		g_subpixelExact++;
+		if (g_subpixelOther < 4)
+		{
+			SubpixelOther* o = &g_subpixelOthers[g_subpixelOther];
+			o->x = x2 + ofsX;
+			o->y = y2 + ofsY;
+			o->z = z2;
+		}
 	}
+	else if (g_subpixelOther < 4)
+	{
+		g_subpixelOthers[g_subpixelOther].z = 0.0f;
+	}
+	g_subpixelOther++;
 #endif
 #if USE_PGXP
 	uint lookup = PGXP_LOOKUP_VALUE(p[0], p[1]);
@@ -410,16 +434,94 @@ inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, us
 #endif
 }
 
+#if USE_SUBPIXEL_VERTICES
+// At a corner where two vertices of different depths fell on the same pixel, the one whose depth goes
+// with the polygon's other corners: nearest, by ratio, to the mean of those with one depth, or, with
+// none, the choice of all whose depths are closest together
+static void PolygonOthers(GrVertex* vertex, int count)
+{
+	int ambiguous = 0;
+	float logSum = 0.0f;
+	int known = 0;
+
+	for (int i = 0; i < count; i++)
+	{
+		if (g_subpixelOthers[i].z > 0.0f && vertex[i].w > 0.0f)
+			ambiguous |= 1 << i;
+		else if (vertex[i].w > 0.0f)
+		{
+			logSum += logf(vertex[i].w);
+			known++;
+		}
+	}
+	if (!ambiguous)
+		return;
+
+	int choice = 0;	// the corners that take the other vertex
+	if (known)
+	{
+		const float mean = logSum / known;
+		for (int i = 0; i < count; i++)
+		{
+			if ((ambiguous & (1 << i)) &&
+				fabsf(logf(g_subpixelOthers[i].z) - mean) < fabsf(logf(vertex[i].w) - mean))
+				choice |= 1 << i;
+		}
+	}
+	else
+	{
+		float best = 1e30f;
+		for (int c = 0; c < (1 << count); c++)
+		{
+			if (c & ~ambiguous)
+				continue;
+			float lo = 1e30f, hi = 0.0f;
+			for (int i = 0; i < count; i++)
+			{
+				const float z = (c & (1 << i)) ? g_subpixelOthers[i].z : vertex[i].w;
+				lo = fminf(lo, z);
+				hi = fmaxf(hi, z);
+			}
+			if (hi / lo < best)
+			{
+				best = hi / lo;
+				choice = c;
+			}
+		}
+	}
+	for (int i = 0; i < count; i++)
+	{
+		if (choice & (1 << i))
+		{
+			vertex[i].x = g_subpixelOthers[i].x;
+			vertex[i].y = g_subpixelOthers[i].y;
+			vertex[i].w = g_subpixelOthers[i].z;
+		}
+	}
+}
+#endif
+
 // textures in perspective across a polygon only when each of its corners has a depth; a polygon
 // partly in the GTE's table (or not at all) is drawn as the console draws them all
 static inline void PolygonDepths(GrVertex* vertex, int count)
 {
 #if USE_SUBPIXEL_VERTICES
+	if (g_subpixelOther == count && g_subpixelPerspective)
+		PolygonOthers(vertex, count);
+	g_subpixelOther = 0;
 	g_subpixelPolygons++;
 	for (int i = 0; i < count; i++)
 	{
 		if (vertex[i].w <= 0.0f)
 		{
+			for (int j = 0; j < count; j++)
+			{
+				if (vertex[j].w > 0.0f)
+				{
+					g_subpixelPartialPolygons++;
+					break;
+				}
+			}
 			for (int j = 0; j < count; j++)
 				vertex[j].w = 0.0f;
 			return;
@@ -449,6 +551,9 @@ void MakeVertexTriangle(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, VERTTYPE* 
 	vertex[2].x = p2[0] + ofsX;
 	vertex[2].y = p2[1] + ofsY;
 
+#if USE_SUBPIXEL_VERTICES
+	g_subpixelOther = 0;
+#endif
 	ApplyVertexPGXP(&vertex[0], p0, ofsX, ofsY, gteidx, -2);
 	ApplyVertexPGXP(&vertex[1], p1, ofsX, ofsY, gteidx, -1);
 	ApplyVertexPGXP(&vertex[2], p2, ofsX, ofsY, gteidx, 0);
@@ -481,6 +586,9 @@ void MakeVertexQuad(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, VERTTYPE* p2, 
 	vertex[3].x = p3[0] + ofsX;
 	vertex[3].y = p3[1] + ofsY;
 
+#if USE_SUBPIXEL_VERTICES
+	g_subpixelOther = 0;
+#endif
 	ApplyVertexPGXP(&vertex[0], p0, ofsX, ofsY, gteidx, -3);
 	ApplyVertexPGXP(&vertex[1], p1, ofsX, ofsY, gteidx, -2);
 	ApplyVertexPGXP(&vertex[2], p2, ofsX, ofsY, gteidx, -1);

@@ -180,6 +180,10 @@ extern void PsyX_SetKeepAspect(int on);
 /* Of the polygons drawn since the start, how many were drawn in perspective, and how many in all */
 extern void PsyX_Subpixel_PerspectiveCounts(unsigned int* perspective, unsigned int* total);
 
+/* Of the polygons drawn since the start, how many had some of their corners where the GTE projected
+   them and not all: drawn as the console draws them, among neighbours drawn in perspective */
+extern void PsyX_Subpixel_PartialCount(unsigned int* partial);
+
 /* Of the polygon vertices drawn since the start, how many were drawn where the GTE projected
    them (exact) and how many in all */
 extern void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total);

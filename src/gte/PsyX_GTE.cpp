@@ -378,8 +378,11 @@ int PGXP_GetCacheData(PGXPVData* out, uint lookup, ushort indexhint)
 #if USE_SUBPIXEL_VERTICES
 // An open-addressed table of the frame's projections, by whole-pixel position. An entry belongs to
 // the frame it was written in; entries of frames before the last are free, so nothing is cleared.
-// Two vertices at the same whole-pixel position keep the later: one place for both, so polygons
-// that share a vertex still meet
+// A vertex projected again to the same whole pixel at the same depth (one shared by polygons) keeps
+// the later place. Two vertices of different depths at the same whole pixel (a building's corner
+// before the ground, a near model's, drawn at four times the scale, beside a far one's) are both
+// kept, the second as the other: each polygon takes, at that corner, the depth that goes with its
+// other corners (PolygonDepths, PsyX_GPU.cpp); one alone, its texture would lean
 #define SUBPIXEL_BITS	15
 #define SUBPIXEL_PROBES	8
 
@@ -387,14 +390,21 @@ typedef struct
 {
 	uint key, frame;
 	float x, y, z;
+	float x2, y2, z2;	// the other vertex at that pixel this frame, z2 0 for none
 } SubpixelEntry;
+
+// the same depth, as a vertex projected again
+static inline int SubpixelSameDepth(float a, float b)
+{
+	return fabsf(a - b) <= 0.02f * fmaxf(a, b);
+}
 
 static SubpixelEntry g_subpixel[1 << SUBPIXEL_BITS];
 static uint g_subpixelFrame = 2;
 int g_subpixelOn = 1;
 int g_subpixelPerspective = 1;
 uint g_subpixelExact = 0, g_subpixelTotal = 0;
-uint g_subpixelPerspectivePolygons = 0, g_subpixelPolygons = 0;
+uint g_subpixelPerspectivePolygons = 0, g_subpixelPolygons = 0, g_subpixelPartialPolygons = 0;
 
 static inline uint SubpixelKey(short sx, short sy)
 {
@@ -434,11 +444,43 @@ void Subpixel_Store(short sx, short sy, float x, float y, float z)
 	if (!free)
 		return;
 
+	if (free->key == key && free->frame == g_subpixelFrame && !SubpixelSameDepth(free->z, z))
+	{
+		// another vertex at this pixel this frame: kept as the other, unless it is the other again
+		free->x2 = x;
+		free->y2 = y;
+		free->z2 = z;
+		return;
+	}
+	if (free->key != key || free->frame != g_subpixelFrame)
+		free->z2 = 0.0f;
 	free->key = key;
 	free->frame = g_subpixelFrame;
 	free->x = x;
 	free->y = y;
 	free->z = z;
+}
+
+int Subpixel_FindBoth(short sx, short sy, float* x, float* y, float* z, float* x2, float* y2, float* z2)
+{
+	const uint key = SubpixelKey(sx, sy);
+	uint slot = SubpixelSlot(key);
+
+	for (int i = 0; i < SUBPIXEL_PROBES; i++, slot = (slot + 1) & ((1 << SUBPIXEL_BITS) - 1))
+	{
+		const SubpixelEntry* e = &g_subpixel[slot];
+		if (SubpixelLive(e) && e->key == key)
+		{
+			*x = e->x;
+			*y = e->y;
+			*z = e->z;
+			*x2 = e->x2;
+			*y2 = e->y2;
+			*z2 = e->z2;
+			return 1;
+		}
+	}
+	return 0;
 }
 
 int Subpixel_Find(short sx, short sy, float* x, float* y, float* z)
@@ -481,6 +523,11 @@ extern "C" void PsyX_Subpixel_Perspective(int on)
 	g_subpixelPerspective = on;
 }
 
+extern "C" void PsyX_Subpixel_PartialCount(unsigned int* partial)
+{
+	*partial = g_subpixelPartialPolygons;
+}
+
 extern "C" void PsyX_Subpixel_PerspectiveCounts(unsigned int* perspective, unsigned int* total)
 {
 	*perspective = g_subpixelPerspectivePolygons;
@@ -501,6 +548,11 @@ extern "C" void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total)
 extern "C" void PsyX_Subpixel_Perspective(int on)
 {
 	(void)on;
+}
+
+extern "C" void PsyX_Subpixel_PartialCount(unsigned int* partial)
+{
+	*partial = 0;
 }
 
 extern "C" void PsyX_Subpixel_PerspectiveCounts(unsigned int* perspective, unsigned int* total)
@@ -535,7 +587,11 @@ int GTE_RotTransPers(int idx, int lm)
 	{
 		// the same projection without rounding: the camera-space point before its shift by 12,
 		// divided by its depth. A vertex the GTE clamped (too near, or off the screen's range) is
-		// left at its whole pixel
+		// left at its whole pixel. The GTE drops the fractions of the point and of its depth before
+		// it divides: each moves its whole pixel, by the projection's distance and by the pixel's
+		// distance from the middle over the depth, more than one near the camera. Within that it
+		// is the same vertex; a vertex of the near ground or a building otherwise left out leaves
+		// its polygons drawn as the console draws them on some frames and not on others
 		const double mx = (double)((long long)C2_TRX * 4096 + (long long)C2_R11 * VX(idx) + (long long)C2_R12 * VY(idx) + (long long)C2_R13 * VZ(idx));
 		const double my = (double)((long long)C2_TRY * 4096 + (long long)C2_R21 * VX(idx) + (long long)C2_R22 * VY(idx) + (long long)C2_R23 * VZ(idx));
 		const double mz = (double)((long long)C2_TRZ * 4096 + (long long)C2_R31 * VX(idx) + (long long)C2_R32 * VY(idx) + (long long)C2_R33 * VZ(idx));
@@ -545,8 +601,12 @@ int GTE_RotTransPers(int idx, int lm)
 			const double fx = (double)C2_OFX / 65536.0 + mx * (double)C2_H / mz;
 			const double fy = (double)C2_OFY / 65536.0 + my * (double)C2_H / mz;
 
-			if (fabs(fx - (C2_SX2 + 0.5)) < 1.0 && fabs(fy - (C2_SY2 + 0.5)) < 1.0)
-				Subpixel_Store(C2_SX2, C2_SY2, (float)fx, (float)fy, (float)(mz / 4096.0));
+			const double sz = mz / 4096.0;
+			const double cx = fabs(fx - (double)C2_OFX / 65536.0), cy = fabs(fy - (double)C2_OFY / 65536.0);
+			const double slack = 1.5 + ((double)C2_H + (cx > cy ? cx : cy)) / sz;
+
+			if (fabs(fx - (C2_SX2 + 0.5)) < slack && fabs(fy - (C2_SY2 + 0.5)) < slack)
+				Subpixel_Store(C2_SX2, C2_SY2, (float)fx, (float)fy, (float)sz);
 		}
 	}
 #endif
