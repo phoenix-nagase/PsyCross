@@ -1741,14 +1741,20 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		texture = g_whiteTexture;
 	}
 
+#if USE_OPENGL
+	// the uniforms belong to the shader: they are set also when only the shader has changed
+	glUniform1i(texLoc, 0);
+	glUniform1i(lutLoc, 1);
+
+	if(bilinearFilterLoc != -1)
+		glUniform1i(bilinearFilterLoc, g_cfg_bilinearFiltering);
+#endif
+
 	if (g_lastBoundTexture == texture) {
 		return;
 	}
 
 #if USE_OPENGL
-	glUniform1i(texLoc, 0);
-	glUniform1i(lutLoc, 1);
-
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, texture);
 
@@ -1756,9 +1762,6 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 	glBindTexture(GL_TEXTURE_2D, g_rgLutTexture);
 
 	glActiveTexture(GL_TEXTURE0);
-
-	if(bilinearFilterLoc != -1)
-		glUniform1i(bilinearFilterLoc, g_cfg_bilinearFiltering);
 #endif
 
 	g_lastBoundTexture = texture;
