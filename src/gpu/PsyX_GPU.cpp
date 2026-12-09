@@ -135,11 +135,114 @@ void PsyX_Anchor_Enable(int on)
 	g_anchorsOn = on;
 }
 
-// Sets g_anchorShift and g_anchorShiftY for a packet: the margins it is moved by, if anchored
+// The moved packets (PsyX_Moved_Begin): two sets, the one being built and the one drawn, each an
+// open-addressed table of packet addresses
+#define MOVED_BITS	11
+
+typedef struct
+{
+	const void* packets[1 << MOVED_BITS];
+	int dx, dy, hidden;
+	int begun;
+} MovedSet;
+
+static MovedSet g_moved[2];
+static int g_movedBuilt = 0;		// the set PsyX_Moved_Add fills
+static MovedSet* g_movedDrawn;		// the set of what is drawn now, or NULL
+int g_movedHidden;					// the packet being parsed is not drawn
+
+static inline unsigned int MovedSlot(const void* packet)
+{
+	return (unsigned int)(((uintptr_t)packet >> 2) * 0x9E3779B1u) >> (32 - MOVED_BITS);
+}
+
+void PsyX_Moved_Begin(int dx, int dy, int hidden)
+{
+	MovedSet* set = &g_moved[g_movedBuilt];
+	memset(set->packets, 0, sizeof(set->packets));
+	set->dx = dx;
+	set->dy = dy;
+	set->hidden = hidden;
+	set->begun = 1;
+}
+
+void PsyX_Moved_Add(const void* packet)
+{
+	MovedSet* set = &g_moved[g_movedBuilt];
+	if (!set->begun || !packet)
+		return;
+
+	unsigned int slot = MovedSlot(packet);
+	for (int i = 0; i < 64; i++, slot = (slot + 1) & ((1 << MOVED_BITS) - 1))
+	{
+		if (set->packets[slot] == packet)
+			return;
+		if (!set->packets[slot])
+		{
+			set->packets[slot] = packet;
+			return;
+		}
+	}
+	// a full run: the packet is not moved
+}
+
+// A display's scene ends: the set built for the frame it showed is drawn from now on
+void Moved_NextScene(void)
+{
+	MovedSet* built = &g_moved[g_movedBuilt];
+	if (built->begun)
+	{
+		g_movedDrawn = built;
+		g_movedBuilt ^= 1;
+		g_moved[g_movedBuilt].begun = 0;
+	}
+	else
+	{
+		g_movedDrawn = NULL;
+	}
+}
+
+static int MovedFind(const void* packet)
+{
+	if (!g_movedDrawn)
+		return 0;
+
+	unsigned int slot = MovedSlot(packet);
+	for (int i = 0; i < 64; i++, slot = (slot + 1) & ((1 << MOVED_BITS) - 1))
+	{
+		if (g_movedDrawn->packets[slot] == packet)
+			return 1;
+		if (!g_movedDrawn->packets[slot])
+			return 0;
+	}
+	return 0;
+}
+
+static int Anchored(const void* packet)
+{
+	const char* p = (const char*)packet;
+	for (int i = 0; i < ANCHOR_SLOTS; i++)
+	{
+		if (g_anchors[i].side && p >= g_anchors[i].start && p < g_anchors[i].end)
+			return 1;
+	}
+	return 0;
+}
+
+// Sets g_anchorShift and g_anchorShiftY for a packet: the margins it is moved by, if anchored, or
+// the moved set's shift; and g_movedHidden
 static void AnchorShift(const void* packet)
 {
 	g_anchorShift = 0;
 	g_anchorShiftY = 0;
+	g_movedHidden = 0;
+	if (g_movedDrawn && MovedFind(packet) && !Anchored(packet))
+	{
+		g_anchorShift = g_movedDrawn->dx;
+		g_anchorShiftY = g_movedDrawn->dy;
+		g_movedHidden = g_movedDrawn->hidden;
+		return;
+	}
 	if (!g_anchorsOn)
 		return;
 
@@ -170,6 +273,9 @@ void DrawEnvOffset(float& ofsX, float& ofsY)
 		const int y = activeDispEnv.disp.y;
 		ofsX = activeDrawEnv.ofs[0] - activeDispEnv.disp.x + g_anchorShift;
 		ofsY = activeDrawEnv.ofs[1] - activeDispEnv.disp.y + g_anchorShiftY;
+		// a hidden packet's shapes are drawn far past the screen; its drawing areas only move
+		if (g_movedHidden)
+			ofsY += 65536.0f;
 	}
 	else
 	{

@@ -924,6 +924,7 @@ char PsyX_BeginScene()
 }
 
 uint PsyX_CalcFPS();
+void Moved_NextScene(void);
 
 void PsyX_EndScene()
 {
@@ -941,6 +942,7 @@ void PsyX_EndScene()
 #endif
 
 	GR_EndScene();
+	Moved_NextScene();
 	
 	GR_StoreFrameBuffer(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h);
 

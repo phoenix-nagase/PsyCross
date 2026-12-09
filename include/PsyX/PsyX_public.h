@@ -165,6 +165,14 @@ extern void PsyX_Anchor_Set(int slot, const void* start, const void* end, int si
 /* Anchors on or off (the default) */
 extern void PsyX_Anchor_Enable(int on);
 
+/* Packets moved together on the screen, as a HUD's middle follows a view the game does not know of:
+   PsyX_Moved_Begin starts the set for the frame being built, with the columns and rows its packets
+   move by (hidden: not drawn), and PsyX_Moved_Add puts a packet in it. The set holds for what is
+   drawn after the scene that frame's display ends (PsyX_EndScene), until the next ends; without a
+   Begin for a frame, nothing is moved. A packet in an anchor's range keeps the anchor's place */
+extern void PsyX_Moved_Begin(int dx, int dy, int hidden);
+extern void PsyX_Moved_Add(const void* packet);
+
 /* The picture kept to its aspect in the window, with black bars where it does not fill it: 4:3,
    or wider with a wide view. Off (the default), it fills the window */
 extern void PsyX_SetKeepAspect(int on);
