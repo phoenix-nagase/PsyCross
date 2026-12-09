@@ -54,6 +54,7 @@ struct GPUDrawSplit
 	TextureID		textureId;
 
 	int				drawPrimMode;
+	bool			areaAnchored;	// its drawing area moved with anchored packets (g_areaAnchored)
 
 	u_short			startVertex;
 	u_short			numVerts;
@@ -81,6 +82,10 @@ void ClearSplits()
 // It is with dfe, and when it lies in the display area whatever dfe says: dfe only lets the GPU draw on the
 // field being shown of an interlaced display (SetDefDrawEnv leaves it off for a 480-line one), and a game
 // may turn it off with a texture page command (DR_TPAGE, DR_MODE) for what it draws on a frame all the same
+// The drawing area moved with anchored packets (PsyX_Anchor_Set): drawn on screen, though the margins it
+// was moved by take it past the display's edges, never rendered off screen and copied into VRAM
+static int g_areaAnchored;
+
 static bool DrawEnvOnScreen(const DRAWENV& drawenv, const DISPENV& dispenv)
 {
 	if (drawenv.dfe)
@@ -90,10 +95,15 @@ static bool DrawEnvOnScreen(const DRAWENV& drawenv, const DISPENV& dispenv)
 		drawenv.clip.y >= dispenv.disp.y && drawenv.clip.y + drawenv.clip.h <= dispenv.disp.y + dispenv.disp.h;
 }
 
+static bool ActiveAreaOnScreen()
+{
+	return g_areaAnchored || DrawEnvOnScreen(activeDrawEnv, activeDispEnv);
+}
+
 template<class T>
 void DrawEnvDimensions(T& width, T& height)
 {
-	if (DrawEnvOnScreen(activeDrawEnv, activeDispEnv))
+	if (ActiveAreaOnScreen())
 	{
 		width = activeDispEnv.disp.w;
 		height = activeDispEnv.disp.h;
@@ -128,6 +138,12 @@ void PsyX_Anchor_Set(int slot, const void* start, const void* end, int side)
 	g_anchors[slot].start = (const char*)start;
 	g_anchors[slot].end = (const char*)end;
 	g_anchors[slot].side = side;
+}
+
+// PutDrawEnv: a new area, not moved
+void ResetAnchoredArea()
+{
+	g_areaAnchored = 0;
 }
 
 void PsyX_Anchor_Enable(int on)
@@ -266,7 +282,7 @@ static void AnchorShift(const void* packet)
 
 void DrawEnvOffset(float& ofsX, float& ofsY)
 {
-	if (DrawEnvOnScreen(activeDrawEnv, activeDispEnv))
+	if (ActiveAreaOnScreen())
 	{
 		// also make offset in draw dimensions range to prevent flicker
 		const int x = activeDispEnv.disp.x;
@@ -816,7 +832,7 @@ static void WidenEdges(GrVertex* vertex, int count)
 #if USE_SUBPIXEL_VERTICES
 	const int m = GR_WideMargin();
 	const int r = GR_TallMargin();
-	if ((!m && !r) || g_anchorShift || g_anchorShiftY || !DrawEnvOnScreen(activeDrawEnv, activeDispEnv))
+	if ((!m && !r) || g_anchorShift || g_anchorShiftY || !ActiveAreaOnScreen())
 		return;
 
 	for (int i = 0; i < count; i++)
@@ -1058,6 +1074,7 @@ static void AddSplit(bool semiTrans, bool textured)
 		curSplit.drawenv.clip.w == activeDrawEnv.clip.w &&
 		curSplit.drawenv.clip.h == activeDrawEnv.clip.h &&
 		curSplit.drawenv.dfe == activeDrawEnv.dfe &&
+		curSplit.areaAnchored == (g_areaAnchored != 0) &&
 		curSplit.debugText == currentSplitDebugText)
 	{
 		return;
@@ -1076,6 +1093,7 @@ static void AddSplit(bool semiTrans, bool textured)
 	split.texFormat = texFormat;
 	split.textureId = textureId;
 	split.drawPrimMode = g_DrawPrimMode;
+	split.areaAnchored = g_areaAnchored != 0;
 	split.drawenv = activeDrawEnv;
 	split.dispenv = activeDispEnv;
 	split.debugText = currentSplitDebugText;
@@ -1099,7 +1117,7 @@ void DrawSplit(const GPUDrawSplit& split)
 	if (split.texFormat == TF_32_BIT_RGBA)
 		GR_SetOverrideTextureSize(split.drawenv.tw.w, split.drawenv.tw.h);
 
-	const bool drawOnScreen = DrawEnvOnScreen(split.drawenv, split.dispenv);
+	const bool drawOnScreen = split.areaAnchored || DrawEnvOnScreen(split.drawenv, split.dispenv);
 	GR_SetupClipMode(&split.drawenv.clip, drawOnScreen);
 	GR_SetOffscreenState(&split.drawenv.clip, !drawOnScreen);
 
@@ -1879,6 +1897,7 @@ static int ProcessDrawEnvCode(const u_int code)
 			// DR_AREA
 			activeDrawEnv.clip.x = code & 1023;
 			activeDrawEnv.clip.y = (code >> 10) & 1023;
+			g_areaAnchored = 0;
 			break;
 		}
 		case 0x4:
@@ -1898,6 +1917,7 @@ static int ProcessDrawEnvCode(const u_int code)
 			{
 				activeDrawEnv.clip.x += g_anchorShift;
 				activeDrawEnv.clip.y += g_anchorShiftY;
+				g_areaAnchored = 1;
 			}
 			break;
 		}

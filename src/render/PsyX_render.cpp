@@ -1879,12 +1879,17 @@ void GR_SaveVRAM(const char* outputFileName, int x, int y, int width, int height
 #endif
 }
 
+static unsigned int g_vramCopiesClipped;
+
+extern "C" void PsyX_VRAM_ClippedCount(unsigned int* clipped)
+{
+	*clipped = g_vramCopiesClipped;
+}
+
 void GR_CopyRGBAFramebufferToVRAM(u_int* src, int x, int y, int w, int h, int update_vram, int flip_y)
 {
-	assert(x >= 0);
-	assert(y >= 0);
-	assert(x + w <= VRAM_WIDTH);
-	assert(y + h <= VRAM_WIDTH);
+	if (x < 0 || y < 0 || x + w > VRAM_WIDTH || y + h > VRAM_HEIGHT)
+		g_vramCopiesClipped++;
 
 	ushort* fb = (ushort*)malloc(w * h * sizeof(ushort));
 	uint* data_src = (uint*)src;
@@ -1907,17 +1912,24 @@ void GR_CopyRGBAFramebufferToVRAM(u_int* src, int x, int y, int w, int h, int up
 		}
 	}
 
-	ushort* ptr = (ushort*)vram + VRAM_WIDTH * y + x;
-
+	// only the rectangle's part in VRAM: an area past its edges (a drawing area moved by a wide view's
+	// margins, say) is not written past the array, over what follows it in memory
 	for (int fy = 0; fy < h; fy++)
 	{
-		int py = flip_y ? (h - fy - 1) : fy;
-		ushort* fb_ptr = fb + (h * py / h) * w;
+		const int vy = y + fy;
+		if (vy < 0 || vy >= VRAM_HEIGHT)
+			continue;
+
+		const int py = flip_y ? (h - fy - 1) : fy;
+		const ushort* fb_ptr = fb + py * w;
+		ushort* row = (ushort*)vram + VRAM_WIDTH * vy;
 
 		for (int fx = 0; fx < w; fx++)
-			ptr[fx] = fb_ptr[w * fx / w];
-
-		ptr += VRAM_WIDTH;
+		{
+			const int vx = x + fx;
+			if (vx >= 0 && vx < VRAM_WIDTH)
+				row[vx] = fb_ptr[fx];
+		}
 	}
 
 	free(fb);
@@ -2009,7 +2021,7 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 	if (enable)
 	{
 		// set storage size first
-		if (g_PreviousOffscreen.w != offscreenRect->w &&
+		if (g_PreviousOffscreen.w != offscreenRect->w ||
 			g_PreviousOffscreen.h != offscreenRect->h)
 		{
 			glBindTexture(GL_TEXTURE_2D, g_offscreenRTTexture);

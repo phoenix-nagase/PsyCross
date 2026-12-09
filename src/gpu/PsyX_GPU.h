@@ -21,6 +21,7 @@ extern DRAWENV activeDrawEnv;
 extern int g_GPUDisabledState;
 
 void ClearSplits();
+void ResetAnchoredArea();
 void DrawAllSplits();
 
 extern void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive);

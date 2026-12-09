@@ -184,6 +184,10 @@ extern void PsyX_Subpixel_PerspectiveCounts(unsigned int* perspective, unsigned 
    them and not all: drawn as the console draws them, among neighbours drawn in perspective */
 extern void PsyX_Subpixel_PartialCount(unsigned int* partial);
 
+/* How many drawings rendered off screen since the start were copied into VRAM partly past its edges
+   (the part past them left out) */
+extern void PsyX_VRAM_ClippedCount(unsigned int* clipped);
+
 /* Of the polygon vertices drawn since the start, how many were drawn where the GTE projected
    them (exact) and how many in all */
 extern void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total);

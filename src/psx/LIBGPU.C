@@ -321,6 +321,7 @@ DRAWENV* PutDrawEnv(DRAWENV* env)//Guessed
 {
 	GPUDump_DrawEnv(env);
 	memcpy((char*)&activeDrawEnv, env, sizeof(DRAWENV));
+	ResetAnchoredArea();
 	return 0;
 }
 
