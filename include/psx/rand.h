@@ -16,6 +16,9 @@ extern "C" {
 
 extern int psx_rand(void);
 extern void psx_srand(unsigned int seed);
+/* The generator's state, which psx_srand puts back: for a port that runs some of a game's code
+   again (a frame drawn twice) without changing the sequence the game's own frames see. */
+extern unsigned int psx_rand_seed(void);
 
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }

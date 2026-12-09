@@ -19,3 +19,8 @@ void psx_srand(unsigned int seed)
 {
 	g_randSeed = seed;
 }
+
+unsigned int psx_rand_seed(void)
+{
+	return g_randSeed;
+}
