@@ -20,6 +20,8 @@
 //                             for, in perspective, each corner where its vertex falls on the screen,
 //                             and always with the texture's part, for the depths (page, palette and
 //                             places 0 when untextured).
+//                             A mesh's lines and points are written as the console's lines and
+//                             tiles, with their ends' vertices and, as its polygons, their depths.
 //                             A corner the near plane cuts off (the polygon is drawn as far as the
 //                             plane) is written where the line through it and the camera meets the
 //                             screen's plane, with its own depth, negative behind the camera: a place

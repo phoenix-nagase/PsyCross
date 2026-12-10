@@ -7,14 +7,16 @@
 #include "PsyX/PsyX_public.h"
 
 // A polygon of a mesh: the GPU code of the console's polygon it stands for (POLY_F3 to POLY_GT4),
-// its texture page and palette, and its corners in the console's order
+// its texture page and palette, and its corners in the console's order. Or a line (LINE_F2's code or
+// LINE_G2's, two ends) or a point (TILE's code, one corner), with its width on the screen
 typedef struct
 {
 	unsigned char	code;
-	unsigned char	count;		// 3 or 4
+	unsigned char	count;		// 3 or 4; a line 2, a point 1
 	unsigned short	tpage;
 	unsigned short	clut;
 	unsigned short	pad;
+	float			width;		// a line's or a point's, in the console's pixels
 	PsyX_MeshVertex	v[4];
 } MeshPolygon;
 

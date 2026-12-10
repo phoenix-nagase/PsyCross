@@ -204,6 +204,8 @@ void PsyX_Moved_Add(const void* packet)
 	// a full run: the packet is not moved
 }
 
+static void Nudge_NextScene(void);
+
 // A display's scene ends: the set built for the frame it showed is drawn from now on
 void Moved_NextScene(void)
 {
@@ -217,6 +219,89 @@ void Moved_NextScene(void)
 	else
 	{
 		g_movedDrawn = NULL;
+	}
+	Nudge_NextScene();
+}
+
+// The nudged packets (PsyX_Nudge_Add): two sets as the moved ones are, the one being built and the one
+// drawn, each an open-addressed table of packets with their parts of a pixel
+#define NUDGE_BITS	10
+
+typedef struct
+{
+	const void* packets[1 << NUDGE_BITS];
+	float dx[1 << NUDGE_BITS], dy[1 << NUDGE_BITS];
+	int count;
+} NudgeSet;
+
+static NudgeSet g_nudges[2];
+static int g_nudgeBuilt = 0;		// the set PsyX_Nudge_Add fills
+static NudgeSet* g_nudgeDrawn;		// the set of what is drawn now, or NULL
+static float g_nudgeX, g_nudgeY;	// the packet being parsed: the part of a pixel it is drawn off by
+
+static inline unsigned int NudgeSlot(const void* packet)
+{
+	return (unsigned int)(((uintptr_t)packet >> 2) * 0x9E3779B1u) >> (32 - NUDGE_BITS);
+}
+
+void PsyX_Nudge_Add(const void* packet, float dx, float dy)
+{
+	NudgeSet* set = &g_nudges[g_nudgeBuilt];
+	if (!packet)
+		return;
+
+	unsigned int slot = NudgeSlot(packet);
+	for (int i = 0; i < 64; i++, slot = (slot + 1) & ((1 << NUDGE_BITS) - 1))
+	{
+		if (set->packets[slot] && set->packets[slot] != packet)
+			continue;
+		if (!set->packets[slot])
+			set->count++;
+		set->packets[slot] = packet;
+		set->dx[slot] = dx;
+		set->dy[slot] = dy;
+		return;
+	}
+	// a full run: the packet is drawn at its whole pixels
+}
+
+// A display's scene ends: the set built for the frame it showed is drawn from now on
+static void Nudge_NextScene(void)
+{
+	NudgeSet* built = &g_nudges[g_nudgeBuilt];
+	if (built->count)
+	{
+		g_nudgeDrawn = built;
+		g_nudgeBuilt ^= 1;
+		if (g_nudges[g_nudgeBuilt].count)
+		{
+			memset(g_nudges[g_nudgeBuilt].packets, 0, sizeof(g_nudges[g_nudgeBuilt].packets));
+			g_nudges[g_nudgeBuilt].count = 0;
+		}
+	}
+	else
+	{
+		g_nudgeDrawn = NULL;
+	}
+}
+
+static void NudgeFind(const void* packet)
+{
+	g_nudgeX = g_nudgeY = 0.0f;
+	if (!g_nudgeDrawn)
+		return;
+
+	unsigned int slot = NudgeSlot(packet);
+	for (int i = 0; i < 64; i++, slot = (slot + 1) & ((1 << NUDGE_BITS) - 1))
+	{
+		if (g_nudgeDrawn->packets[slot] == packet)
+		{
+			g_nudgeX = g_nudgeDrawn->dx[slot];
+			g_nudgeY = g_nudgeDrawn->dy[slot];
+			return;
+		}
+		if (!g_nudgeDrawn->packets[slot])
+			return;
 	}
 }
 
@@ -254,6 +339,7 @@ static void AnchorShift(const void* packet)
 	g_anchorShift = 0;
 	g_anchorShiftY = 0;
 	g_movedHidden = 0;
+	NudgeFind(packet);
 	if (g_movedDrawn && MovedFind(packet) && !Anchored(packet))
 	{
 		g_anchorShift = g_movedDrawn->dx;
@@ -289,8 +375,8 @@ void DrawEnvOffset(float& ofsX, float& ofsY)
 		// also make offset in draw dimensions range to prevent flicker
 		const int x = activeDispEnv.disp.x;
 		const int y = activeDispEnv.disp.y;
-		ofsX = activeDrawEnv.ofs[0] - activeDispEnv.disp.x + g_anchorShift;
-		ofsY = activeDrawEnv.ofs[1] - activeDispEnv.disp.y + g_anchorShiftY;
+		ofsX = activeDrawEnv.ofs[0] - activeDispEnv.disp.x + g_anchorShift + g_nudgeX;
+		ofsY = activeDrawEnv.ofs[1] - activeDispEnv.disp.y + g_anchorShiftY + g_nudgeY;
 		// a hidden packet's shapes are drawn far past the screen; its drawing areas only move
 		if (g_movedHidden)
 			ofsY += 65536.0f;
@@ -2066,6 +2152,143 @@ static int ProcessDrawEnv(P_TAG* polyTag)
 	return processedLongs;
 }
 
+// A mesh's line or point (PsyX_Mesh_Line, PsyX_Mesh_Point): projected here, as the GTE would without
+// its rounding, and drawn flat as the console's line or tile at that place is, the same width at every
+// depth: a line a pixel wide (m.width) across its longer way on the screen and half a width past each
+// end, which is MakeLineArray's shape about the ends' places rather than from their pixels' corners; a
+// point a square about its place. A line is cut at the near plane first (a point nearer is not drawn),
+// its colours with it. cx, cy: the projection's centre in the drawing area. Returns 0 when the scene's
+// vertices are used up
+static int ProcessMeshFlat(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& m, float cx, float cy)
+{
+	const int count = m.count;
+	const bool semiTrans = (m.code & 0x02) != 0;
+	const bool gouraud = count == 2 && (m.code & 0x10) != 0;
+	const float h = mesh.h;
+	const float zNear = g_meshNear;
+	const float half = m.width * 0.5f;
+
+	if (g_vertexIndex + 6 > MAX_VERTEX_BUFFER_SIZE)
+		return 0;
+
+	if (g_traceOn)
+	{
+		// the ends where they fall on the screen, as a mesh's polygon's corners are written: one the
+		// near plane cuts off where the line through it and the camera meets the screen's plane, with
+		// its own depth
+		GrVertex corner[2];
+		unsigned long long id[2];
+		for (int i = 0; i < count; i++)
+		{
+			const PsyX_MeshVertex& s = m.v[i];
+			const float z = s.z > 0.001f || s.z < -0.001f ? s.z : (s.z < 0.0f ? -0.001f : 0.001f);
+			memset(&corner[i], 0, sizeof(GrVertex));
+			corner[i].x = cx + s.x * h / z;
+			corner[i].y = cy + s.y * h / z;
+			corner[i].w = z;
+			id[i] = mesh.object ? (mesh.object | s.n) : 0;
+		}
+		Trace_Begin(polyTag);
+		Trace_Corners(corner, id, count);
+		Trace_Texcoords(corner, count);
+		Trace_EndPolygon(m.code, 0u);
+		Trace_Begin(polyTag);
+	}
+
+	// the ends before the near plane, and their colours
+	float e[2][3];
+	float col[2][3];
+	for (int i = 0; i < count; i++)
+	{
+		const PsyX_MeshVertex& s = m.v[i];
+		const PsyX_MeshVertex& c = gouraud ? s : m.v[0];
+		e[i][0] = s.x;
+		e[i][1] = s.y;
+		e[i][2] = s.z;
+		col[i][0] = c.r;
+		col[i][1] = c.g;
+		col[i][2] = c.b;
+	}
+	g_meshPolygonsDrawn++;
+	g_subpixelTotal += count;
+	g_subpixelExact += count;
+	if (count == 1)
+	{
+		if (e[0][2] < zNear)
+			return 1;
+		memcpy(e[1], e[0], sizeof(e[0]));
+		memcpy(col[1], col[0], sizeof(col[0]));
+	}
+	else
+	{
+		if (e[0][2] < zNear && e[1][2] < zNear)
+			return 1;
+		for (int i = 0; i < 2; i++)
+		{
+			if (e[i][2] >= zNear)
+				continue;
+			const float t = (zNear - e[i][2]) / (e[1 - i][2] - e[i][2]);
+			for (int j = 0; j < 3; j++)
+			{
+				e[i][j] += (e[1 - i][j] - e[i][j]) * t;
+				col[i][j] += (col[1 - i][j] - col[i][j]) * t;
+			}
+			e[i][2] = zNear;
+		}
+	}
+
+	float p[2][2];
+	for (int i = 0; i < 2; i++)
+	{
+		p[i][0] = cx + e[i][0] * h / e[i][2];
+		p[i][1] = cy + e[i][1] * h / e[i][2];
+	}
+
+	AddSplit(semiTrans, false);
+
+	// the quad's corners round it: the first end's two, then the second's (MakeLineArray)
+	GrVertex* vertex = &g_vertexBuffer[g_vertexIndex];
+	memset(vertex, 0, sizeof(GrVertex) * 4);
+	const float dx = p[1][0] - p[0][0], dy = p[1][1] - p[0][1];
+	int a = 0, b = 1;
+	if (fabsf(dx) >= fabsf(dy))
+	{
+		// across: left to right
+		if (dx < 0.0f)
+			a = 1, b = 0;
+		vertex[0].x = p[a][0] - half;	vertex[0].y = p[a][1] - half;
+		vertex[1].x = p[b][0] + half;	vertex[1].y = p[b][1] - half;
+		vertex[2].x = p[b][0] + half;	vertex[2].y = p[b][1] + half;
+		vertex[3].x = p[a][0] - half;	vertex[3].y = p[a][1] + half;
+	}
+	else
+	{
+		// down: top to bottom
+		if (dy < 0.0f)
+			a = 1, b = 0;
+		vertex[0].x = p[a][0] - half;	vertex[0].y = p[a][1] - half;
+		vertex[1].x = p[b][0] - half;	vertex[1].y = p[b][1] + half;
+		vertex[2].x = p[b][0] + half;	vertex[2].y = p[b][1] + half;
+		vertex[3].x = p[a][0] + half;	vertex[3].y = p[a][1] - half;
+	}
+	for (int i = 0; i < 4; i++)
+	{
+		const float* c = col[(i == 0 || i == 3) ? a : b];
+		vertex[i]._p0 = 1;	// projected
+		vertex[i].bright = 1;
+		vertex[i].dither = gouraud;
+		vertex[i].r = (unsigned char)(c[0] + 0.5f);
+		vertex[i].g = (unsigned char)(c[1] + 0.5f);
+		vertex[i].b = (unsigned char)(c[2] + 0.5f);
+		vertex[i].a = 255;
+	}
+	ScreenCoordsToEmulator(vertex, 4);
+
+	TriangulateQuad();
+	g_vertexIndex += 6;
+	return 1;
+}
+
 // A mesh's packet (PsyX_Mesh_*): its polygons join the stream here, each vertex in homogeneous
 // coordinates (its place on the screen times its depth, and the depth), in the drawing environment as
 // it is now, as a console's polygon would be: the same offset, anchor and moved set (DrawEnvOffset),
@@ -2092,6 +2315,15 @@ static int ProcessMesh(P_TAG* polyTag)
 	{
 		const MeshPolygon& m = mesh.polygons[k];
 		const int count = m.count;
+		if (count < 3)
+		{
+			if (!ProcessMeshFlat(polyTag, mesh, m, cx, cy))
+			{
+				g_meshPolygonsDropped += mesh.count - k;
+				break;
+			}
+			continue;
+		}
 		const bool textured = (m.code & 0x04) != 0;
 		const bool semiTrans = (m.code & 0x02) != 0;
 		const bool gouraud = (m.code & 0x10) != 0;

@@ -223,6 +223,13 @@ extern void PsyX_Anchor_Enable(int on);
 extern void PsyX_Moved_Begin(int dx, int dy, int hidden);
 extern void PsyX_Moved_Add(const void* packet);
 
+/* A packet drawn a part of a pixel from where its whole pixels put it: a mark of a HUD that follows
+   a point of the 3D scene (a target's box), which the game places at a whole pixel while the scene
+   under it is drawn between them. dx, dy: the part, in the console's pixels, added to every corner
+   of the packet. For the frame being built, as a moved set is: it holds for what is drawn after the
+   scene that frame's display ends, until the next ends */
+extern void PsyX_Nudge_Add(const void* packet, float dx, float dy);
+
 /* The picture kept to its aspect in the window, with black bars where it does not fill it: 4:3,
    or wider with a wide view. Off (the default), it fills the window */
 extern void PsyX_SetKeepAspect(int on);
@@ -266,6 +273,9 @@ extern void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total);
    packets, as before, and a mesh covers what was drawn before it, the console's polygons and other
    meshes, whatever their depths. Without USE_SUBPIXEL_VERTICES a mesh draws nothing.
 
+   A mesh also takes what the console draws as lines and tiles at projected points (PsyX_Mesh_Line,
+   PsyX_Mesh_Point): placed in 3D like the polygons, drawn flat at a set width.
+
        PsyX_MeshVertex v[4] = { ... };
        DR_PSYX_MESH* m = (DR_PSYX_MESH*)packets; packets += sizeof(DR_PSYX_MESH);
        PsyX_Mesh_Begin(m);
@@ -294,6 +304,21 @@ extern void PsyX_Mesh_Begin(void* packet);
    are a textured polygon's, as getTPage and getClut give them; an untextured semi-transparent
    polygon blends as the drawing environment's texture page says, as on the console */
 extern void PsyX_Mesh_Add(int code, int tpage, int clut, const PsyX_MeshVertex* v);
+
+/* Adds a line to the mesh begun, in place of the console's LINE_F2 or LINE_G2 between two projected
+   points: its two ends in the camera's space, code LINE_F2's 0x40 (the first end's colour) or
+   LINE_G2's 0x50 (a colour an end), with the bit for semi-transparency, 2. The line is cut at the
+   near plane, projected without the rounding to a pixel, and drawn flat, width of the console's
+   pixels wide at every depth (1 for the console's line, at the scale the window draws at; less for a
+   line finer than the console's), a pixel's share past each end as the console's is, so one whose
+   ends fall together is still a dot. A mesh draws its polygons, lines and points in the order added */
+extern void PsyX_Mesh_Line(int code, const PsyX_MeshVertex* v, float width);
+
+/* Adds a point to the mesh begun, in place of a TILE at a projected point (a star, a spark): a
+   square of size of the console's pixels (1 for TILE_1's) about where v falls on the screen, in v's
+   colour, the same size at every depth; code TILE's 0x60, with the bit for semi-transparency. Not
+   drawn nearer than the near plane */
+extern void PsyX_Mesh_Point(int code, const PsyX_MeshVertex* v, float size);
 
 /* Ends the mesh: its packet is ready to be linked into an ordering table */
 extern void PsyX_Mesh_End(void);

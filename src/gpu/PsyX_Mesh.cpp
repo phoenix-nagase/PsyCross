@@ -6,6 +6,9 @@
 // vertex in homogeneous coordinates, so that the host's GPU projects it, clips it at the near plane
 // and the screen's edges and interpolates its texture and colours in perspective.
 //
+// A mesh also takes lines and points (PsyX_Mesh_Line, PsyX_Mesh_Point): their ends in the camera's
+// space, drawn a set width on the screen whatever their depth, as the console's lines and tiles are.
+//
 // The buffers are two, of this scene and the one before (a game builds a frame's table while the last
 // one's is drawn, or draws a table twice): a packet names its mesh by the buffer, its place there and
 // a serial number, and a packet older than that draws nothing.
@@ -129,9 +132,55 @@ extern "C" void PsyX_Mesh_Add(int code, int tpage, int clut, const PsyX_MeshVert
 	m.tpage = (unsigned short)tpage;
 	m.clut = (unsigned short)clut;
 	m.pad = 0;
+	m.width = 0.0f;
 	for (int i = 0; i < m.count; i++)
 		m.v[i] = v[i];
 	g_meshRecords[g_meshBuffer].back().count++;
+}
+
+// A line or a point: kept among the mesh's polygons, in the order given
+static void MeshAddFlat(int code, int count, const PsyX_MeshVertex* v, float width)
+{
+	std::vector<MeshPolygon>& polygons = g_meshPolygons[g_meshBuffer];
+	polygons.emplace_back();
+	MeshPolygon& m = polygons.back();
+	m.code = (unsigned char)code;
+	m.count = (unsigned char)count;
+	m.tpage = 0;
+	m.clut = 0;
+	m.pad = 0;
+	m.width = width > 0.0f ? width : 1.0f;
+	for (int i = 0; i < count; i++)
+		m.v[i] = v[i];
+	g_meshRecords[g_meshBuffer].back().count++;
+}
+
+extern "C" void PsyX_Mesh_Line(int code, const PsyX_MeshVertex* v, float width)
+{
+	if (!g_meshPacket)
+		return;
+
+	// a line's code alone: LINE_F2's 0x40 or LINE_G2's 0x50, with the bit for semi-transparency
+	if ((code & 0xED) != 0x40)
+	{
+		eprinterr("meshes: %02x is not a line's code\n", code);
+		return;
+	}
+	MeshAddFlat(code, 2, v, width);
+}
+
+extern "C" void PsyX_Mesh_Point(int code, const PsyX_MeshVertex* v, float size)
+{
+	if (!g_meshPacket)
+		return;
+
+	// a tile's code alone: TILE's 0x60, with the bit for semi-transparency
+	if ((code & 0xFD) != 0x60)
+	{
+		eprinterr("meshes: %02x is not a point's code\n", code);
+		return;
+	}
+	MeshAddFlat(code, 1, v, size);
 }
 
 extern "C" void PsyX_Mesh_End(void)
