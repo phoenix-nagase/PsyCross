@@ -7,6 +7,7 @@
 #include "../PsyX_main.h"
 #include "../gte/PsyX_GTE.h"
 #include "PsyX_MotionTrace.h"
+#include "PsyX_Mesh.h"
 
 #include <assert.h>
 #include <math.h>
@@ -2065,6 +2066,131 @@ static int ProcessDrawEnv(P_TAG* polyTag)
 	return processedLongs;
 }
 
+// A mesh's packet (PsyX_Mesh_*): its polygons join the stream here, each vertex in homogeneous
+// coordinates (its place on the screen times its depth, and the depth), in the drawing environment as
+// it is now, as a console's polygon would be: the same offset, anchor and moved set (DrawEnvOffset),
+// the same splits by texture page and blending. The place on the screen is the GTE's projection of
+// the vertex without its rounding: the centre plus the point times the screen distance over the depth
+static int ProcessMesh(P_TAG* polyTag)
+{
+#if USE_SUBPIXEL_VERTICES
+	const u_int* words = reinterpret_cast<const u_int*>(polyTag) + P_LEN;
+	Mesh mesh;
+	if (!Mesh_Find(words[0], words[1], &mesh))
+	{
+		g_meshPolygonsDropped++;
+		return 2;
+	}
+
+	float ofsX, ofsY;
+	DrawEnvOffset(ofsX, ofsY);
+	const float cx = mesh.ofx + ofsX, cy = mesh.ofy + ofsY;
+	const float h = mesh.h;
+
+	g_meshesDrawn++;
+	for (unsigned int k = 0; k < mesh.count; k++)
+	{
+		const MeshPolygon& m = mesh.polygons[k];
+		const int count = m.count;
+		const bool textured = (m.code & 0x04) != 0;
+		const bool semiTrans = (m.code & 0x02) != 0;
+		const bool gouraud = (m.code & 0x10) != 0;
+		const bool lit = !textured || (m.code & 0x01) == 0;	// no texture: the raw bit is ignored
+
+		if (g_vertexIndex + 6 > MAX_VERTEX_BUFFER_SIZE)
+		{
+			g_meshPolygonsDropped += mesh.count - k;
+			break;
+		}
+
+		if (textured)
+			activeDrawEnv.tpage = m.tpage;
+		AddSplit(semiTrans, textured);
+
+		// the corners as the console's polygons are made (MakeVertexQuad): 0 1 3 2, then triangulated
+		static const int quadOrder[4] = { 0, 1, 3, 2 };
+		GrVertex* vertex = &g_vertexBuffer[g_vertexIndex];
+		const unsigned char dither = textured ? (GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd) : gouraud;
+		memset(vertex, 0, sizeof(GrVertex) * count);
+		for (int i = 0; i < count; i++)
+		{
+			const PsyX_MeshVertex& s = m.v[count == 4 ? quadOrder[i] : i];
+			const PsyX_MeshVertex& c = gouraud ? s : m.v[0];
+			GrVertex& v = vertex[i];
+			v.x = s.x * h + cx * s.z;
+			v.y = s.y * h + cy * s.z;
+			v.w = s.z;
+			v._p0 = 1;	// projected
+			v._p1 = 1;	// homogeneous
+			if (textured)
+			{
+				v.u = s.u;
+				v.v = s.v;
+				v.page = m.tpage;
+				v.clut = m.clut;
+				v.bright = 2;
+			}
+			else
+				v.bright = 1;
+			v.dither = dither;
+			if (lit)
+			{
+				v.r = c.r;
+				v.g = c.g;
+				v.b = c.b;
+			}
+			else
+				v.r = v.g = v.b = 128;
+			v.a = 255;
+		}
+
+		if (g_traceOn)
+		{
+			// where the corners fall on the screen, as the console's polygons' are written
+			GrVertex corner[4];
+			unsigned long long id[4];
+			for (int i = 0; i < count; i++)
+			{
+				const PsyX_MeshVertex& s = m.v[count == 4 ? quadOrder[i] : i];
+				const float z = s.z > g_meshNear ? s.z : g_meshNear;
+				corner[i].x = cx + s.x * h / z;
+				corner[i].y = cy + s.y * h / z;
+				corner[i].w = z;
+				corner[i].u = s.u;
+				corner[i].v = s.v;
+				corner[i].page = m.tpage;
+				corner[i].clut = m.clut;
+				id[i] = mesh.object ? (mesh.object | s.n) : 0;
+			}
+			Trace_Begin(polyTag);
+			Trace_Corners(corner, id, count);
+			if (textured)
+				Trace_Texcoords(corner, count);
+			Trace_EndPolygon(m.code, textured ? ((unsigned int)m.v[0].u | (unsigned int)m.v[0].v << 8 | (unsigned int)m.clut << 16) ^
+				(unsigned int)m.tpage << 16 : 0u);
+			Trace_Begin(polyTag);
+		}
+
+		if (count == 4)
+		{
+			TriangulateQuad();
+			g_vertexIndex += 6;
+		}
+		else
+			g_vertexIndex += 3;
+
+		g_meshPolygonsDrawn++;
+		g_subpixelTotal += count;
+		g_subpixelExact += count;
+		g_subpixelPolygons++;
+		g_subpixelPerspectivePolygons++;
+	}
+#else
+	(void)polyTag;
+#endif
+	return 2;
+}
+
 static int ProcessPsyXPrims(P_TAG* polyTag)
 {
 	const int primType = polyTag->code & 0xF0;
@@ -2087,6 +2213,8 @@ static int ProcessPsyXPrims(P_TAG* polyTag)
 		currentSplitDebugText = psydbg->text;
 		return 2;
 	}
+	case 0x03:
+		return ProcessMesh(polyTag);
 	}
 
 	return 0;
@@ -2185,4 +2313,22 @@ int ParsePrimitive(P_TAG* polyTag)
 	}
 
 	return primLength;
+}
+
+// A table parsed into the motion trace alone, for tests without a window: a scene of its own, which
+// ends as PsyX_EndScene ends one, without the drawing
+void Mesh_NextScene(void);
+
+void PsyX_Trace_OTag(void* ot)
+{
+	ClearSplits();
+	Trace_BeginScene();
+	ParsePrimitivesLinkedList((u_long*)ot, 0);
+	ClearSplits();
+#if USE_SUBPIXEL_VERTICES
+	Subpixel_NextFrame();
+#endif
+	Trace_EndScene();
+	Moved_NextScene();
+	Mesh_NextScene();
 }

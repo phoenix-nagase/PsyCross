@@ -251,7 +251,9 @@ void GPUDump_OT(u_long* p, int single)
 		int len = getlen(packet);
 		const u_int* words = (const u_int*)packet + P_LEN;
 
-		for (int i = 0; i < len; i++)
+		// a mesh's packet (DR_PSYX_MESH) is PsyCross's own: the console's GPU never sees it
+		const bool mesh = len == 2 && (words[0] >> 24) == 0xB3;
+		for (int i = 0; i < len && !mesh; i++)
 			gp0.push_back(words[i]);
 		if (single || isendprim(packet))
 			break;

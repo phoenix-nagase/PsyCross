@@ -15,7 +15,10 @@
 //                             for a textured one, its texture page and palette (the GPU's words, in hex)
 //                             and for each corner its place in the texture, u and v, and its depth for
 //                             the texture's perspective (0 for none); a sprite's corner is its top left
-//                             (traces written before these were added end at the corners)
+//                             (traces written before these were added end at the corners).
+//                             A mesh's polygons (PsyX_Mesh_*) are written as the console's they stand
+//                             for, in perspective, each corner where its vertex falls on the screen
+//                             (one nearer than the near plane, where it would at the plane's depth)
 
 #include "PsyX_MotionTrace.h"
 #include "PsyX/PsyX_public.h"
@@ -138,6 +141,13 @@ unsigned long long Trace_NextVertex(void)
 	return (unsigned long long)g_traceGroup << 48 | (unsigned long long)g_traceObject << 16 | (g_traceVertex++ & 0xFFFF);
 }
 
+unsigned long long Trace_CurrentObject(void)
+{
+	if (!g_traceGroup)
+		return 0;
+	return (unsigned long long)g_traceGroup << 48 | (unsigned long long)g_traceObject << 16;
+}
+
 void Trace_BeginScene(void)
 {
 	g_traceInScene = g_traceOn;
@@ -239,15 +249,19 @@ void Trace_End(P_TAG* tag)
 {
 	if (!g_traceInScene || !g_traceCorners)
 		return;
-	const unsigned int* w = reinterpret_cast<const unsigned int*>(tag);
-	const int code = tag->code;
-	char line[512];
-	int n = snprintf(line, sizeof(line), "P %d %02x %08x %d %d", g_traceList, code,
 #if USE_EXTENDED_PRIM_POINTERS
-		0u,
+	Trace_EndPolygon(tag->code, 0u);
 #else
-		TraceTexture(w, code),
+	Trace_EndPolygon(tag->code, TraceTexture(reinterpret_cast<const unsigned int*>(tag), tag->code));
 #endif
+}
+
+void Trace_EndPolygon(int code, unsigned int texture)
+{
+	if (!g_traceInScene || !g_traceCorners)
+		return;
+	char line[512];
+	int n = snprintf(line, sizeof(line), "P %d %02x %08x %d %d", g_traceList, code, texture,
 		g_tracePersp, g_traceCorners);
 	for (int i = 0; i < g_traceCorners && n < (int)sizeof(line) - 64; i++)
 	{
@@ -265,7 +279,6 @@ void Trace_End(P_TAG* tag)
 		for (int i = 0; i < g_traceCorners && n < (int)sizeof(line) - 32; i++)
 			n += snprintf(line + n, sizeof(line) - n, " %d %d %.2f", g_traceU[i], g_traceV[i], g_traceW[i]);
 	}
-	(void)w;
 	g_traceScene += line;
 	g_traceScene += "\n";
 	g_traceCorners = 0;

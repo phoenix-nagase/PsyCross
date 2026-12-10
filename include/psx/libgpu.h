@@ -727,6 +727,15 @@ typedef struct {
 	const char* text;
 } DR_PSYX_DBGMARKER;
 
+/* A mesh's place in an ordering table (PsyX_Mesh_Begin, PsyX_public.h): the words name the mesh,
+   which PsyCross keeps */
+typedef struct {
+	DECLARE_P_ADDR
+	u_int  code[2];
+} DR_PSYX_MESH;
+
+static_assert(sizeof(DR_PSYX_MESH) / 4 - P_LEN == 2, "DR_PSYX_MESH size must be 2 longs");
+
 /*
  * Environment
  */

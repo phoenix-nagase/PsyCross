@@ -242,6 +242,79 @@ extern void PsyX_VRAM_ClippedCount(unsigned int* clipped);
    them (exact) and how many in all */
 extern void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total);
 
+/* Meshes: what a game draws in 3D given as it is, in place of the flat polygons the GTE projects for
+   the console's GPU. A mesh is triangles and quads with their corners in the camera's space, as the
+   GTE has them after its rotation and translation and before it divides (x to the right, y down, z
+   forward, in the translation's units), in floating point; each polygon carries what the console's
+   polygon it stands for does: its GPU code (POLY_F3's 0x20 to POLY_GT4's 0x3C with the bits for
+   semi-transparency, 2, and a texture unlit, 1), its texture page and palette, and for each corner
+   its colour and its place in the texture.
+
+   The game links the mesh's packet (DR_PSYX_MESH, libgpu.h: a tag and two words, which only PsyCross
+   reads) into its ordering table where the polygons would have gone, with addPrim, and the mesh is
+   drawn at that place in the table's order, among the console's primitives before and after it. The
+   polygons themselves are kept by PsyCross, for the scene they were begun in and the next: a table
+   drawn later than that draws nothing for the packet.
+
+   A mesh is drawn with the projection the GTE had when it was begun (its screen distance H and its
+   centre OFX, OFY), in the drawing environment its packet is drawn in (the area's offset and clip,
+   an anchor or a moved set its packet is in, a wide view's margins): each vertex falls where the GTE
+   would have projected it, without the rounding to a pixel, and the host's GPU clips the polygons
+   at the screen's edges and at the near plane (a polygon with corners behind the camera is drawn as
+   far as the plane, not dropped) and interpolates texture and colours in perspective. Nothing is
+   culled or sorted: the game leaves out what faces away and orders the packets, as before. Without
+   USE_SUBPIXEL_VERTICES a mesh draws nothing.
+
+       PsyX_MeshVertex v[4] = { ... };
+       DR_PSYX_MESH* m = (DR_PSYX_MESH*)packets; packets += sizeof(DR_PSYX_MESH);
+       PsyX_Mesh_Begin(m);
+       PsyX_Mesh_Add(0x3C, tpage, clut, v);      // a POLY_GT4: corners 0 1 2 3 as the console's
+       PsyX_Mesh_End();
+       addPrim(ot + depth, m);
+
+   PsyX_Mesh_Polygon is the three calls for a mesh of one polygon (a game that sorts each polygon to
+   its own place in the table). */
+typedef struct PsyX_MeshVertex
+{
+	float			x, y, z;	/* in the camera's space */
+	unsigned char	r, g, b;	/* the colour (a flat polygon's is its first corner's) */
+	unsigned char	pad;
+	unsigned char	u, v;		/* the place in the texture page, in texels */
+	unsigned short	n;			/* the vertex's number in its object, for the motion trace */
+} PsyX_MeshVertex;
+
+/* Begins a mesh in packet (a DR_PSYX_MESH in the game's packet buffer), with the GTE's projection
+   as it is now and, for the motion trace, the group and object named last (PsyX_Trace_Object).
+   Ends the one begun before, if any, with nothing to draw */
+extern void PsyX_Mesh_Begin(void* packet);
+
+/* Adds a polygon to the mesh begun: three corners or, with code's bit 3, four, in the console's
+   order (a quad's as POLY_F4's: 0 1 2 across the first triangle, 1 2 3 the second). tpage and clut
+   are a textured polygon's, as getTPage and getClut give them; an untextured semi-transparent
+   polygon blends as the drawing environment's texture page says, as on the console */
+extern void PsyX_Mesh_Add(int code, int tpage, int clut, const PsyX_MeshVertex* v);
+
+/* Ends the mesh: its packet is ready to be linked into an ordering table */
+extern void PsyX_Mesh_End(void);
+
+/* A mesh of one polygon */
+extern void PsyX_Mesh_Polygon(void* packet, int code, int tpage, int clut, const PsyX_MeshVertex* v);
+
+/* The projection of the meshes begun from now on, for a game that keeps its own: the screen distance
+   and the centre, in pixels. h 0 (the default): the GTE's registers, read when a mesh is begun */
+extern void PsyX_Mesh_SetProjection(float h, float ofx, float ofy);
+
+/* The depth of the near plane, in the camera's units (1 by default): what is nearer is clipped */
+extern void PsyX_Mesh_SetNear(float z);
+
+/* Since the start: the meshes drawn, their polygons, and the polygons left out (a packet too old,
+   or more vertices than a scene's buffer holds). Any may be NULL */
+extern void PsyX_Mesh_Counts(unsigned int* meshes, unsigned int* polygons, unsigned int* dropped);
+
+/* For tests without a window: what DrawOTag would draw of an ordering table is parsed in the drawing
+   environment as it is and written to the motion trace as a scene of its own; nothing is drawn */
+extern void PsyX_Trace_OTag(void* ot);
+
 /* Changes swap interval state */
 extern void PsyX_EnableSwapInterval(int enable);
 

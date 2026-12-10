@@ -81,6 +81,8 @@ int g_cfg_pgxpTextureCorrection = 1;
 int g_cfg_pgxpZBuffer = 1;
 int g_cfg_bilinearFiltering = 0;
 
+extern "C" float g_meshNear;	// PsyX_Mesh.cpp
+
 int vram_need_update = 1;
 int framebuffer_need_update = 0;
 
@@ -522,6 +524,7 @@ typedef struct
 	GLint projectionLoc;
 	GLint projection3DLoc;
 	GLint bilinearFilterLoc;
+	GLint meshNearLoc;
 	GLint texelSizeLoc;
 	GLint texLoc;
 	GLint lutLoc;
@@ -683,9 +686,17 @@ const char* gpu_shader_32_rgba =
 #elif USE_SUBPIXEL_VERTICES
 // a vertex with a depth (a_zw.x) has its position scaled by it: the same point once divided, and the
 // texture coordinates and colours between the vertices interpolated in perspective
+// A mesh's vertex (a_extra.w set, PsyX_Mesh_*) comes in homogeneous coordinates, its place on the
+// screen times its depth and the depth (a_zw.x), which may be zero or behind the camera: the GPU clips
+// its polygon at the near plane (the depth MeshNear) and divides
 #	define GTE_PERSPECTIVE_CORRECTION \
-		"	gl_Position = Projection * vec4(a_position.xy, 0.0, 1.0);\n"\
-		"	if (a_zw.x > 0.0) gl_Position *= a_zw.x;\n"
+		"	if (a_extra.w > 0.5) {\n"\
+		"		gl_Position = Projection * vec4(a_position.xy, 0.0, a_zw.x);\n"\
+		"		gl_Position.z = a_zw.x - 2.0 * MeshNear;\n"\
+		"	} else {\n"\
+		"		gl_Position = Projection * vec4(a_position.xy, 0.0, 1.0);\n"\
+		"		if (a_zw.x > 0.0) gl_Position *= a_zw.x;\n"\
+		"	}\n"
 #else
 #	define GTE_PERSPECTIVE_CORRECTION \
 		"	gl_Position = Projection * vec4(a_position.xy, 0.0, 1.0);\n"
@@ -699,6 +710,7 @@ const char* gpu_shader_32_rgba =
 	"	attribute vec4 a_zw;\n"\
 	"	uniform mat4 Projection;\n"\
 	"	uniform mat4 Projection3D;\n"\
+	"	uniform float MeshNear;\n"\
 	"	const vec2 c_UVFudge = vec2(0.00025, 0.00025);\n"\
 	"	void main() {\n"\
 	"		v_texcoord = a_texcoord;\n"\
@@ -1370,6 +1382,7 @@ void GR_CompilePSXShader(PSXGPU_Shader* sh, const char* source)
 #if USE_OPENGL
 	sh->bilinearFilterLoc = glGetUniformLocation(sh->shader, "bilinearFilter");
 	sh->projectionLoc = glGetUniformLocation(sh->shader, "Projection");
+	sh->meshNearLoc = glGetUniformLocation(sh->shader, "MeshNear");
 	sh->texelSizeLoc = glGetUniformLocation(sh->shader, "texelSize");
 	sh->texLoc = glGetUniformLocation(sh->shader, "s_texture");
 	sh->lutLoc = glGetUniformLocation(sh->shader, "s_rgLut");
@@ -1697,12 +1710,14 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 	GLint texLoc = 0;
 	GLint lutLoc = 0;
 	GLint bilinearFilterLoc = 0;
+	GLint meshNearLoc = -1;
 	switch (texFormat)
 	{
 	case TF_4_BIT:
 		GR_SetShader(g_gpu_shader_4.shader);
 		bilinearFilterLoc = g_gpu_shader_4.bilinearFilterLoc;
 		u_projectionLoc = g_gpu_shader_4.projectionLoc;
+		meshNearLoc = g_gpu_shader_4.meshNearLoc;
 		u_projection3DLoc = g_gpu_shader_4.projection3DLoc;
 		texLoc = g_gpu_shader_4.texLoc;
 		lutLoc = g_gpu_shader_4.lutLoc;
@@ -1712,6 +1727,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		GR_SetShader(g_gpu_shader_8.shader);
 		bilinearFilterLoc = g_gpu_shader_8.bilinearFilterLoc;
 		u_projectionLoc = g_gpu_shader_8.projectionLoc;
+		meshNearLoc = g_gpu_shader_8.meshNearLoc;
 		u_projection3DLoc = g_gpu_shader_8.projection3DLoc;
 		texLoc = g_gpu_shader_8.texLoc;
 		lutLoc = g_gpu_shader_8.lutLoc;
@@ -1721,6 +1737,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		GR_SetShader(g_gpu_shader_16.shader);
 		bilinearFilterLoc = g_gpu_shader_16.bilinearFilterLoc;
 		u_projectionLoc = g_gpu_shader_16.projectionLoc;
+		meshNearLoc = g_gpu_shader_16.meshNearLoc;
 		u_projection3DLoc = g_gpu_shader_16.projection3DLoc;
 		texLoc = g_gpu_shader_16.texLoc;
 		lutLoc = g_gpu_shader_16.lutLoc;
@@ -1730,6 +1747,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		GR_SetShader(g_gpu_shader_32_rgba.shader);
 		bilinearFilterLoc = -1;
 		u_projectionLoc = g_gpu_shader_32_rgba.projectionLoc;
+		meshNearLoc = g_gpu_shader_32_rgba.meshNearLoc;
 		u_projection3DLoc = g_gpu_shader_32_rgba.projection3DLoc;
 		texLoc = g_gpu_shader_32_rgba.texLoc;
 		lutLoc = -1;
@@ -1748,6 +1766,8 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 
 	if(bilinearFilterLoc != -1)
 		glUniform1i(bilinearFilterLoc, g_cfg_bilinearFiltering);
+	if (meshNearLoc != -1)
+		glUniform1f(meshNearLoc, g_meshNear);
 #endif
 
 	if (g_lastBoundTexture == texture) {
