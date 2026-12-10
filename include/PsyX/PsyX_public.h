@@ -154,11 +154,13 @@ typedef void (*PsyX_PreciseVertex)(const short v[3], double out[3]);
 extern void PsyX_GTE_SetPreciseVertex(PsyX_PreciseVertex place);
 
 /* The motion trace (PsyX_MotionTrace.cpp): for each scene drawn, each polygon, line and sprite, with
-   the places its corners were drawn at, to the sub-pixel, whether its texture was in perspective, and
-   the projected vertex each corner was drawn at, by the game's group and object and the vertex's
-   number among the object's. Followed from scene to scene it shows what moves unevenly: a corner that
-   steps, that flips between two places, or that takes another vertex's place; a polygon whose
-   texture goes in and out of perspective. Its text is described in PsyX_MotionTrace.cpp.
+   the places its corners were drawn at, to the sub-pixel, whether its texture was in perspective, the
+   projected vertex each corner was drawn at, by the game's group and object and the vertex's number
+   among the object's, and a textured one's page, palette and each corner's place in the texture and
+   depth. Followed from scene to scene it shows what moves unevenly: a corner that steps, that flips
+   between two places, or that takes another vertex's place; a polygon whose texture goes in and out
+   of perspective; a place in a texture that moves on the screen as the polygons drawing it change.
+   Its text is described in PsyX_MotionTrace.cpp.
 
    PsyX_Trace_Stream writes every scene to path as it is drawn (NULL closes it); PsyX_Trace_Keep keeps
    the last scenes in memory instead (0 none), for PsyX_Trace_Save to write when something is seen;

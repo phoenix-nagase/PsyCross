@@ -776,6 +776,7 @@ void MakeTexcoordQuad(GrVertex* vertex, unsigned char* uv0, unsigned char* uv1, 
 	vertex[3].dither = dither;
 	vertex[3].page = page;
 	vertex[3].clut = clut;
+	Trace_Texcoords(vertex, 4);
 	/*
 	if (g_cfg_bilinearFiltering)
 	{
@@ -821,6 +822,7 @@ void MakeTexcoordTriangle(GrVertex* vertex, unsigned char* uv0, unsigned char* u
 	vertex[2].dither = dither;
 	vertex[2].page = page;
 	vertex[2].clut = clut;
+	Trace_Texcoords(vertex, 3);
 	/*
 	if (g_cfg_bilinearFiltering)
 	{
@@ -886,6 +888,8 @@ void MakeTexcoordRect(GrVertex* vertex, unsigned char* uv, short page, short clu
 		vertex[i].page = page;
 		vertex[i].clut = clut;
 	}
+
+	Trace_Texcoords(vertex, 1);
 }
 
 void MakeTexcoordLineZero(GrVertex* vertex, unsigned char dither)

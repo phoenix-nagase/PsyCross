@@ -11,7 +11,11 @@
 //                             code, its texture (its first corner's place in it with its palette, its
 //                             second's with its page; 0 untextured), 1 if drawn in perspective, and for
 //                             each corner its place in the drawing area's pixels and the projected
-//                             vertex it was drawn at, group:object:vertex in hex, or - for none
+//                             vertex it was drawn at, group:object:vertex in hex, or - for none; then,
+//                             for a textured one, its texture page and palette (the GPU's words, in hex)
+//                             and for each corner its place in the texture, u and v, and its depth for
+//                             the texture's perspective (0 for none); a sprite's corner is its top left
+//                             (traces written before these were added end at the corners)
 
 #include "PsyX_MotionTrace.h"
 #include "PsyX/PsyX_public.h"
@@ -43,6 +47,10 @@ static int g_traceCorners;
 static float g_traceX[TRACE_CORNERS], g_traceY[TRACE_CORNERS];
 static int g_tracePersp;
 static unsigned long long g_traceId[TRACE_CORNERS];
+static float g_traceW[TRACE_CORNERS];
+static int g_traceTexcoords;
+static unsigned int g_tracePage, g_traceClut;
+static unsigned char g_traceU[TRACE_CORNERS], g_traceV[TRACE_CORNERS];
 
 static void TraceUpdate(void)
 {
@@ -166,6 +174,7 @@ void Trace_Begin(P_TAG* tag)
 {
 	(void)tag;
 	g_traceCorners = 0;
+	g_traceTexcoords = 0;
 	g_tracePersp = 1;
 }
 
@@ -188,7 +197,29 @@ void Trace_Corners(const GrVertex* vertex, const unsigned long long* id, int cou
 		g_traceX[g_traceCorners] = (float)vertex[i].x;
 		g_traceY[g_traceCorners] = (float)vertex[i].y;
 		g_traceId[g_traceCorners] = id ? id[i] : 0;
+#if USE_SUBPIXEL_VERTICES
+		g_traceW[g_traceCorners] = vertex[i].w;
+#else
+		g_traceW[g_traceCorners] = 0.0f;
+#endif
 		g_traceCorners++;
+	}
+}
+
+void Trace_Texcoords(const GrVertex* vertex, int count)
+{
+	if (!g_traceInScene)
+		return;
+	if (!g_traceTexcoords)
+	{
+		g_tracePage = (unsigned int)vertex[0].page & 0xFFFF;
+		g_traceClut = (unsigned int)vertex[0].clut & 0xFFFF;
+	}
+	for (int i = 0; i < count && g_traceTexcoords < TRACE_CORNERS; i++)
+	{
+		g_traceU[g_traceTexcoords] = vertex[i].u;
+		g_traceV[g_traceTexcoords] = vertex[i].v;
+		g_traceTexcoords++;
 	}
 }
 
@@ -226,6 +257,13 @@ void Trace_End(P_TAG* tag)
 				(unsigned int)(id >> 48), (unsigned int)(id >> 16), (unsigned int)(id & 0xFFFF));
 		else
 			n += snprintf(line + n, sizeof(line) - n, " %.2f %.2f -", g_traceX[i], g_traceY[i]);
+	}
+	// the texture's places, when each corner has one
+	if (g_traceTexcoords == g_traceCorners && n < (int)sizeof(line) - 128)
+	{
+		n += snprintf(line + n, sizeof(line) - n, " %04x %04x", g_tracePage, g_traceClut);
+		for (int i = 0; i < g_traceCorners && n < (int)sizeof(line) - 32; i++)
+			n += snprintf(line + n, sizeof(line) - n, " %d %d %.2f", g_traceU[i], g_traceV[i], g_traceW[i]);
 	}
 	(void)w;
 	g_traceScene += line;

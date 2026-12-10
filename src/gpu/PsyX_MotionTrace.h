@@ -22,6 +22,10 @@ void Trace_Begin(P_TAG* tag);
 void Trace_Corners(const GrVertex* vertex, const unsigned long long* id, int count);
 void Trace_End(P_TAG* tag);
 
+// A textured primitive's places in its texture (MakeTexcoordQuad, MakeTexcoordTriangle, MakeTexcoordRect),
+// corner by corner as Trace_Corners has them: u, v, and the first's page and palette
+void Trace_Texcoords(const GrVertex* vertex, int count);
+
 // A scene begins and ends (PsyX_BeginScene, PsyX_EndScene)
 void Trace_BeginScene(void);
 void Trace_EndScene(void);
