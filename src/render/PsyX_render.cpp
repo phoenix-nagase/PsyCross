@@ -1198,8 +1198,11 @@ static void GR_DrawScreenTexture(TextureID texture, float u, float v, float w, f
 	glUseProgram(g_PreviousShader == (ShaderID)-1 ? 0 : g_PreviousShader);
 
 	glEnable(GL_STENCIL_TEST);
+#if USE_PGXP
+	// (the depth test is PGXP's: GR_EnableDepth)
 	if (g_PreviousDepthMode && g_cfg_pgxpZBuffer)
 		glEnable(GL_DEPTH_TEST);
+#endif
 	if (g_PreviousBlendMode != BM_NONE)
 		glEnable(GL_BLEND);
 	if (g_PreviousScissorState)
@@ -2242,6 +2245,17 @@ void GR_SwapWindow()
 	//glFinish();
 }
 
+// The depth test is PGXP's, whose vertices have depths. Without it every polygon of the console's is
+// drawn at one depth, which the test passes, and only a mesh's vertices (PsyX_Mesh_*) have their own,
+// for the GL to clip them at the near plane: tested, a mesh failed wherever a polygon of the console's
+// had been drawn since the depths were last cleared (a game that never clears its picture: for good),
+// and wherever a nearer mesh had. What is drawn later covers what was drawn before, meshes too
+#if USE_PGXP
+#define DEPTH_TESTED(enable) ((enable) && g_cfg_pgxpZBuffer)
+#else
+#define DEPTH_TESTED(enable) 0
+#endif
+
 void GR_EnableDepth(int enable)
 {
 	if (g_PreviousDepthMode == enable)
@@ -2250,7 +2264,7 @@ void GR_EnableDepth(int enable)
 	g_PreviousDepthMode = enable;
 
 #if USE_OPENGL
-	if (enable && g_cfg_pgxpZBuffer)
+	if (DEPTH_TESTED(enable))
 		glEnable(GL_DEPTH_TEST);
 	else
 		glDisable(GL_DEPTH_TEST);

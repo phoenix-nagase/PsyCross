@@ -17,8 +17,14 @@
 //                             the texture's perspective (0 for none); a sprite's corner is its top left
 //                             (traces written before these were added end at the corners).
 //                             A mesh's polygons (PsyX_Mesh_*) are written as the console's they stand
-//                             for, in perspective, each corner where its vertex falls on the screen
-//                             (one nearer than the near plane, where it would at the plane's depth)
+//                             for, in perspective, each corner where its vertex falls on the screen,
+//                             and always with the texture's part, for the depths (page, palette and
+//                             places 0 when untextured).
+//                             A corner the near plane cuts off (the polygon is drawn as far as the
+//                             plane) is written where the line through it and the camera meets the
+//                             screen's plane, with its own depth, negative behind the camera: a place
+//                             on the polygon is still its corners' weighed by their depths, and is
+//                             drawn where its own depth is the near plane's or more
 
 #include "PsyX_MotionTrace.h"
 #include "PsyX/PsyX_public.h"
@@ -192,11 +198,12 @@ void Trace_Corners(const GrVertex* vertex, const unsigned long long* id, int cou
 {
 	if (!g_traceInScene)
 		return;
-	// in perspective only if every corner of a polygon has its depth (lines and sprites have none)
+	// in perspective only if every corner of a polygon has its depth (lines and sprites have none;
+	// a mesh's corner behind the camera has a negative one)
 	for (int i = 0; i < count; i++)
 	{
 #if USE_SUBPIXEL_VERTICES
-		if (!id || vertex[i].w <= 0.0f)
+		if (!id || vertex[i].w == 0.0f)
 			g_tracePersp = 0;
 #else
 		g_tracePersp = 0;

@@ -262,8 +262,9 @@ extern void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total);
    would have projected it, without the rounding to a pixel, and the host's GPU clips the polygons
    at the screen's edges and at the near plane (a polygon with corners behind the camera is drawn as
    far as the plane, not dropped) and interpolates texture and colours in perspective. Nothing is
-   culled or sorted: the game leaves out what faces away and orders the packets, as before. Without
-   USE_SUBPIXEL_VERTICES a mesh draws nothing.
+   culled or sorted, and no depth is tested: the game leaves out what faces away and orders the
+   packets, as before, and a mesh covers what was drawn before it, the console's polygons and other
+   meshes, whatever their depths. Without USE_SUBPIXEL_VERTICES a mesh draws nothing.
 
        PsyX_MeshVertex v[4] = { ... };
        DR_PSYX_MESH* m = (DR_PSYX_MESH*)packets; packets += sizeof(DR_PSYX_MESH);

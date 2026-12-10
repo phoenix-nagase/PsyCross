@@ -2146,26 +2146,30 @@ static int ProcessMesh(P_TAG* polyTag)
 
 		if (g_traceOn)
 		{
-			// where the corners fall on the screen, as the console's polygons' are written
+			// where the corners fall on the screen, as the console's polygons' are written. One the
+			// near plane cuts off, behind the camera too, is written where the line through it and
+			// the camera meets the screen's plane, with its own depth (negative behind): the place
+			// times the depth, and the depth, still run evenly along the polygon's edges and across
+			// it, so what follows the trace finds where the part that is drawn falls
 			GrVertex corner[4];
 			unsigned long long id[4];
 			for (int i = 0; i < count; i++)
 			{
 				const PsyX_MeshVertex& s = m.v[count == 4 ? quadOrder[i] : i];
-				const float z = s.z > g_meshNear ? s.z : g_meshNear;
+				const float z = s.z > 0.001f || s.z < -0.001f ? s.z : (s.z < 0.0f ? -0.001f : 0.001f);
 				corner[i].x = cx + s.x * h / z;
 				corner[i].y = cy + s.y * h / z;
 				corner[i].w = z;
-				corner[i].u = s.u;
-				corner[i].v = s.v;
-				corner[i].page = m.tpage;
-				corner[i].clut = m.clut;
+				corner[i].u = textured ? s.u : 0;
+				corner[i].v = textured ? s.v : 0;
+				corner[i].page = textured ? m.tpage : 0;
+				corner[i].clut = textured ? m.clut : 0;
 				id[i] = mesh.object ? (mesh.object | s.n) : 0;
 			}
 			Trace_Begin(polyTag);
 			Trace_Corners(corner, id, count);
-			if (textured)
-				Trace_Texcoords(corner, count);
+			// an untextured one's too, all 0: the corners' depths are written with them
+			Trace_Texcoords(corner, count);
 			Trace_EndPolygon(m.code, textured ? ((unsigned int)m.v[0].u | (unsigned int)m.v[0].v << 8 | (unsigned int)m.clut << 16) ^
 				(unsigned int)m.tpage << 16 : 0u);
 			Trace_Begin(polyTag);
