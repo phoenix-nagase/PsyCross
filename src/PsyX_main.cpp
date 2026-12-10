@@ -56,6 +56,8 @@ GameOnTextInputHandler		g_cfg_gameOnTextInput = NULL;
 
 GameDebugKeysHandlerFunc	g_dbg_gameDebugKeys = NULL;
 GameDebugMouseHandlerFunc	g_dbg_gameDebugMouse = NULL;
+PsyXEventHookFunc			g_cfg_eventHook = NULL;
+PsyXOverlayFunc				g_cfg_overlay = NULL;
 int							g_dbg_polygonSelected = 0;
 
 enum EPsxCounters
@@ -792,6 +794,24 @@ void PsyX_Sys_DoPollEvent()
 	SDL_Event event;
 	while (SDL_PollEvent(&event))
 	{
+		// the game's overlay first (g_cfg_eventHook): what it takes, of the keys, the mouse and text,
+		// goes no further
+		if (g_cfg_eventHook && g_cfg_eventHook(&event))
+		{
+			switch (event.type)
+			{
+			case SDL_KEYDOWN:
+			case SDL_KEYUP:
+			case SDL_TEXTINPUT:
+			case SDL_TEXTEDITING:
+			case SDL_MOUSEMOTION:
+			case SDL_MOUSEBUTTONDOWN:
+			case SDL_MOUSEBUTTONUP:
+			case SDL_MOUSEWHEEL:
+				continue;
+			}
+		}
+
 		switch (event.type)
 		{
 			case SDL_CONTROLLERDEVICEADDED:

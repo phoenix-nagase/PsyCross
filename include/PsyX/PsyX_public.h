@@ -39,6 +39,8 @@ typedef struct
 typedef void(*GameDebugKeysHandlerFunc)(int nKey, char down);
 typedef void(*GameDebugMouseHandlerFunc)(int x, int y, int dx, int dy);
 typedef void(*GameOnTextInputHandler)(const char* buf);
+typedef int(*PsyXEventHookFunc)(const void* sdlEvent);
+typedef void(*PsyXOverlayFunc)(void);
 
 //------------------------------------------------------------------------
 
@@ -63,6 +65,14 @@ extern int							g_cfg_pgxpTextureCorrection;
 /* Debug inputs */
 extern GameDebugKeysHandlerFunc		g_dbg_gameDebugKeys;
 extern GameDebugMouseHandlerFunc	g_dbg_gameDebugMouse;
+
+/* The game's own window over the picture (a settings menu, a note): the event hook is given each of
+   SDL's events (an SDL_Event*) as it is read, before PsyCross handles it, and returns 1 to keep a
+   key, a mouse or a text event from PsyCross and the debug keys (quitting and the window's events
+   are always handled); the overlay is called once a frame, after the frame is drawn to the window
+   and before it is shown, with the window's framebuffer bound, at the window's resolution */
+extern PsyXEventHookFunc			g_cfg_eventHook;
+extern PsyXOverlayFunc				g_cfg_overlay;
 
 /* Usually called at the beginning of main function */
 extern void PsyX_Initialise(char* windowName, int screenWidth, int screenHeight, int fullscreen);
@@ -202,6 +212,9 @@ extern void PsyX_SetDither(int on);
    multisampled renderbuffers (OpenGL ES 2) it stays 1. Returns the samples in use from the next
    time the target is made */
 extern int PsyX_SetScreenSamples(int samples);
+
+/* The samples a pixel of the screen's render target that was drawn last has (1 before any) */
+extern int PsyX_GetScreenSamples(void);
 
 /* The GPU's time for each frame, for measuring what drawing costs: on, each scene's GL commands, from
    its start (PsyX_BeginScene) to the end of its drawing, before the swap (PsyX_EndScene), are timed

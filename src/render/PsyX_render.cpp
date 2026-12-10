@@ -1150,6 +1150,11 @@ extern "C" int PsyX_SetScreenSamples(int samples)
 #endif
 	return g_screenSamplesWanted;
 }
+
+extern "C" int PsyX_GetScreenSamples(void)
+{
+	return g_screenSamples;
+}
 static int g_keepAspect = 0;
 
 extern "C" void PsyX_SetWideView(int on)
@@ -2692,6 +2697,10 @@ void GR_SwapWindow()
 	GLint framebuffer;
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+	// the game's overlay over the frame, at the window's resolution (g_cfg_overlay)
+	if (g_cfg_overlay)
+		g_cfg_overlay();
 
 	SDL_GL_SwapWindow(g_window);
 
