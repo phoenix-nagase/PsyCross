@@ -537,6 +537,9 @@ GLint u_projectionLoc;
 GLint u_projection3DLoc;
 GLint u_texelSizeLoc;
 
+// samplePSX(tc) fetches the texel tc lies in. A texel found by floor() is fetched at its middle (+0.5):
+// at its corner, the page's place (v_page_clut, a varying, only 0.00025 of a texel past the corner) is
+// as the GL interpolates it, which on some (Mesa's llvmpipe) falls short and takes the texel before
 #define GPU_SAMPLE_TEXTURE_4BIT_FUNC\
     "   // returns 16 bit colour\n"\
     "   vec2 samplePSX(vec2 tc) {\n"\
@@ -653,8 +656,8 @@ GLint u_texelSizeLoc;
 	"				if (filtered) {\n"\
 	"					vec2 R = Q - vec2(0.5);\n"\
 	"					vec2 f = fract(R);\n"\
-	"					vec2 p0 = clamp(floor(R), lo, hi);\n"\
-	"					vec2 p1 = clamp(floor(R) + vec2(1.0), lo, hi);\n"\
+	"					vec2 p0 = clamp(floor(R), lo, hi) + vec2(0.5);\n"\
+	"					vec2 p1 = clamp(floor(R) + vec2(1.0), lo, hi) + vec2(0.5);\n"\
 	"					vec2 C11 = samplePSX(p0);\n"\
 	"					vec2 C21 = samplePSX(vec2(p1.x, p0.y));\n"\
 	"					vec2 C12 = samplePSX(vec2(p0.x, p1.y));\n"\
@@ -666,7 +669,7 @@ GLint u_texelSizeLoc;
 	"					sum += lut(C11) * w11 + lut(C21) * w21 + lut(C12) * w12 + lut(C22) * w22;\n"\
 	"					cover += w11 + w21 + w12 + w22;\n"\
 	"				} else {\n"\
-	"					vec2 C = samplePSX(clamp(floor(Q), lo, hi));\n"\
+	"					vec2 C = samplePSX(clamp(floor(Q), lo, hi) + vec2(0.5));\n"\
 	"					float drawn = float(C.r + C.g > 0.0);\n"\
 	"					sum += lut(C) * drawn;\n"\
 	"					cover += drawn;\n"\
@@ -703,10 +706,10 @@ GLint u_texelSizeLoc;
 	"	vec4 bilinearTextureSample(vec2 P) {\n"\
 	"		vec2 frac = fract(P);\n"\
 	"		vec2 pixel = floor(P);\n"\
-	"		vec2 C11 = samplePSX(pixel);\n"\
-	"		vec2 C21 = samplePSX(pixel + vec2(1.0, 0.0));\n"\
-	"		vec2 C12 = samplePSX(pixel + vec2(0.0, 1.0));\n"\
-	"		vec2 C22 = samplePSX(pixel + vec2(1.0, 1.0));\n"\
+	"		vec2 C11 = samplePSX(pixel + vec2(0.5));\n"\
+	"		vec2 C21 = samplePSX(pixel + vec2(1.5, 0.5));\n"\
+	"		vec2 C12 = samplePSX(pixel + vec2(0.5, 1.5));\n"\
+	"		vec2 C22 = samplePSX(pixel + vec2(1.5));\n"\
 	"		float ax1 = mix(float(C11.r + C11.g > 0.0), float(C21.r + C21.g > 0.0), frac.x);\n"\
 	"		float ax2 = mix(float(C12.r + C12.g > 0.0), float(C22.r + C22.g > 0.0), frac.x);\n"\
 	"		float axm = mix(ax1, ax2, frac.y);\n"\
@@ -725,8 +728,8 @@ GLint u_texelSizeLoc;
 	"		vec2 hi = floor(v_rect.zw + 0.5);\n"\
 	"		vec2 Q = P - vec2(0.5);\n"\
 	"		vec2 frac = fract(Q);\n"\
-	"		vec2 p0 = clamp(floor(Q), lo, hi);\n"\
-	"		vec2 p1 = clamp(floor(Q) + vec2(1.0), lo, hi);\n"\
+	"		vec2 p0 = clamp(floor(Q), lo, hi) + vec2(0.5);\n"\
+	"		vec2 p1 = clamp(floor(Q) + vec2(1.0), lo, hi) + vec2(0.5);\n"\
 	"		vec2 C11 = samplePSX(p0);\n"\
 	"		vec2 C21 = samplePSX(vec2(p1.x, p0.y));\n"\
 	"		vec2 C12 = samplePSX(vec2(p0.x, p1.y));\n"\
@@ -738,7 +741,7 @@ GLint u_texelSizeLoc;
 	"		float sum = w11 + w21 + w12 + w22;\n"\
 	"		if (sum < 0.5) { discard; }\n"\
 	"		vec4 t = (lut(C11) * w11 + lut(C21) * w21 + lut(C12) * w12 + lut(C22) * w22) / sum;\n"\
-	"		vec2 N = samplePSX(clamp(floor(P), lo, hi));\n"\
+	"		vec2 N = samplePSX(clamp(floor(P), lo, hi) + vec2(0.5));\n"\
 	"		t.w = (N.r + N.g > 0.0) ? 1.0 - lut(N).w : 1.0 - step(0.5, t.w);\n"\
 	"		return t;\n"\
 	"	}\n"\
