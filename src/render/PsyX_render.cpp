@@ -1616,6 +1616,7 @@ static void GR_UpdateScreenTarget()
 	if (found)
 	{
 		// what it held, scaled: its area and room where they fall in the new one
+#if SCREEN_MULTISAMPLE
 		if (found->samples > 1)
 		{
 			glBindFramebuffer(GL_READ_FRAMEBUFFER, found->framebuffer);
@@ -1626,6 +1627,7 @@ static void GR_UpdateScreenTarget()
 			if (g_PreviousScissorState)
 				glEnable(GL_SCISSOR_TEST);
 		}
+#endif
 		glBindFramebuffer(GL_FRAMEBUFFER, made.framebuffer);
 		int sx, sy, sw, sh;
 		GR_TargetRect(&made, found->x - found->margin, found->y - found->rows, found->w + 2 * found->margin, found->h + 2 * found->rows, &sx, &sy, &sw, &sh);
