@@ -1398,6 +1398,7 @@ void DrawSplit(const GPUDrawSplit& split)
 	GR_SetOffscreenState(&split.drawenv.clip, !drawOnScreen);
 
 	GR_SetBlendMode(split.blendMode);
+	GR_SetBlendKind(split.blendMode);
 
 	// depth-tested meshes (PsyX_Mesh_Depth): among themselves, the table's alone
 	if (split.depthMode && g_meshDepthFresh)
@@ -1414,6 +1415,78 @@ void DrawSplit(const GPUDrawSplit& split)
 
 	if (split.debugText)
 		GR_PopDebugLabel();
+}
+
+// 2D primitives' textures sharp (PsyX_SetSharp2D). A 2D primitive is a textured rectangle (SPRT, SPRT_8,
+// SPRT_16) or a textured quad (POLY_FT4, POLY_GT4) that is an upright rectangle of the screen with an
+// upright rectangle of its texture on it, turned by quarters or mirrored or not, none of its corners one
+// the GTE projected (Subpixel_FindAll); drawn on screen, from VRAM. One that is not see-through is in a
+// split drawn by its fragments' shares (BM_COVERAGE), as a mesh's averaged texture is
+static bool g_sharp2D = false;
+
+extern "C" void PsyX_SetSharp2D(int on)
+{
+	g_sharp2D = on != 0;
+}
+
+extern "C" int PsyX_Sharp2DAvailable(void)
+{
+	return GR_Sharp2DAvailable();
+}
+
+static bool SharpActive()
+{
+	return g_sharp2D && GR_Sharp2DAvailable() && overrideTexture == 0 && ActiveAreaOnScreen();
+}
+
+// Whether a quad's corners (in the packet's order: two rows of two) are such a rectangle
+static bool SharpQuad(const VERTTYPE* p0, const VERTTYPE* p1, const VERTTYPE* p2, const VERTTYPE* p3,
+	const unsigned char* uv0, const unsigned char* uv1, const unsigned char* uv2, const unsigned char* uv3)
+{
+	if (!SharpActive())
+		return false;
+	// the screen's: 0 and 1 a row, or 0 and 1 a column
+	const bool rows = p0[1] == p1[1] && p2[1] == p3[1] && p0[0] == p2[0] && p1[0] == p3[0];
+	const bool columns = p0[0] == p1[0] && p2[0] == p3[0] && p0[1] == p2[1] && p1[1] == p3[1];
+	if (!rows && !columns)
+		return false;
+	// the texture's, either way
+	return (uv0[1] == uv1[1] && uv2[1] == uv3[1] && uv0[0] == uv2[0] && uv1[0] == uv3[0]) ||
+		(uv0[0] == uv1[0] && uv2[0] == uv3[0] && uv0[1] == uv2[1] && uv1[1] == uv3[1]);
+}
+
+// Marks the four vertices of a primitive made (before TriangulateQuad) as a sharp 2D one's, its texels
+// u0 to u1 and v0 to v1, the last included
+static void MarkSharp(GrVertex* vertex, int u0, int v0, int u1, int v1)
+{
+	for (int i = 0; i < 4; i++)
+	{
+		vertex[i]._p1 = 5;
+		vertex[i].fu0 = (unsigned char)u0;
+		vertex[i].fv0 = (unsigned char)v0;
+		vertex[i].fu1 = (unsigned char)u1;
+		vertex[i].fv1 = (unsigned char)v1;
+	}
+}
+
+// A quad's, by its corners' places in the texture: less the last column and row (corners at 0 and 16
+// draw the texels 0 to 15; what is beside them in VRAM begins at 16). Not one with a corner the GTE
+// projected: a polygon of the 3D scene that happens to be upright
+static void MarkSharpQuad(GrVertex* vertex)
+{
+	int u0 = 255, v0 = 255, u1 = 0, v1 = 0;
+	for (int i = 0; i < 4; i++)
+	{
+		if (vertex[i]._p0)
+			return;
+		if (u0 > vertex[i].u) u0 = vertex[i].u;
+		if (v0 > vertex[i].v) v0 = vertex[i].v;
+		if (u1 < vertex[i].u) u1 = vertex[i].u;
+		if (v1 < vertex[i].v) v1 = vertex[i].v;
+	}
+	if (u1 > u0) u1--;
+	if (v1 > v0) v1--;
+	MarkSharp(vertex, u0, v0, u1, v1);
 }
 
 extern int g_dbg_polygonSelected;
@@ -1882,12 +1955,17 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 		POLY_FT4* poly = (POLY_FT4*)polyTag;
 		activeDrawEnv.tpage = poly->tpage;
 
+		const bool sharp = SharpQuad(&poly->x0, &poly->x1, &poly->x2, &poly->x3, &poly->u0, &poly->u1, &poly->u2, &poly->u3);
+		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
+		g_splitCoverage = false;
 
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
 		MakeVertexQuad(firstVertex, &poly->x0, &poly->x1, &poly->x3, &poly->x2, gteIndex);
 		MakeTexcoordQuad(firstVertex, &poly->u0, &poly->u1, &poly->u3, &poly->u2, poly->tpage, poly->clut, GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd);
 		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r0, &poly->r0, &poly->r0);
+		if (sharp)
+			MarkSharpQuad(firstVertex);
 
 		TriangulateQuad();
 
@@ -1978,12 +2056,17 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 		POLY_GT4* poly = (POLY_GT4*)polyTag;
 		activeDrawEnv.tpage = poly->tpage;
 
+		const bool sharp = SharpQuad(&poly->x0, &poly->x1, &poly->x2, &poly->x3, &poly->u0, &poly->u1, &poly->u2, &poly->u3);
+		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
+		g_splitCoverage = false;
 
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
 		MakeVertexQuad(firstVertex, &poly->x0, &poly->x1, &poly->x3, &poly->x2, gteIndex);
 		MakeTexcoordQuad(firstVertex, &poly->u0, &poly->u1, &poly->u3, &poly->u2, poly->tpage, poly->clut, GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd);
 		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r1, &poly->r3, &poly->r2);
+		if (sharp)
+			MarkSharpQuad(firstVertex);
 
 		TriangulateQuad();
 
@@ -2001,7 +2084,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 // A textured rectangle (SPRT, SPRT_8, SPRT_16): the console's texture coordinates are bytes, so a
 // rectangle reaching past the texture page's edge (u + w or v + h past 256) wraps to its other side,
 // texels 0 on; drawn here as one rectangle for each piece of the page it reads
-static void MakeSprite(VERTTYPE* p0, unsigned char* uv, short clut, int w, int h, bool shadeTexOn, unsigned char* rgb, ushort gteIndex)
+static void MakeSprite(VERTTYPE* p0, unsigned char* uv, short clut, int w, int h, bool shadeTexOn, unsigned char* rgb, ushort gteIndex, bool sharp)
 {
 	for (int dy = 0; dy < h;)
 	{
@@ -2024,6 +2107,8 @@ static void MakeSprite(VERTTYPE* p0, unsigned char* uv, short clut, int w, int h
 			MakeVertexRect(firstVertex, xy, pw, ph, gteIndex);
 			MakeTexcoordRect(firstVertex, piece, activeDrawEnv.tpage, clut, pw, ph);
 			MakeColourQuad(firstVertex, shadeTexOn, rgb, rgb, rgb, rgb);
+			if (sharp)
+				MarkSharp(firstVertex, u, v, u + pw - 1, v + ph - 1);
 
 			TriangulateQuad();
 
@@ -2072,9 +2157,12 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 	{
 		SPRT* poly = (SPRT*)polyTag;
 
+		const bool sharp = SharpActive();
+		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
+		g_splitCoverage = false;
 
-		MakeSprite(&poly->x0, &poly->u0, poly->clut, poly->w, poly->h, shadeTexOn, &poly->r0, gteIndex);
+		MakeSprite(&poly->x0, &poly->u0, poly->clut, poly->w, poly->h, shadeTexOn, &poly->r0, gteIndex, sharp);
 
 #if defined(DEBUG_POLY_COUNT)
 		polygon_count++;
@@ -2125,9 +2213,12 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 	{
 		SPRT_8* poly = (SPRT_8*)polyTag;
 
+		const bool sharp = SharpActive();
+		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
+		g_splitCoverage = false;
 
-		MakeSprite(&poly->x0, &poly->u0, poly->clut, 8, 8, shadeTexOn, &poly->r0, gteIndex);
+		MakeSprite(&poly->x0, &poly->u0, poly->clut, 8, 8, shadeTexOn, &poly->r0, gteIndex, sharp);
 
 #if defined(DEBUG_POLY_COUNT)
 		polygon_count++;
@@ -2158,9 +2249,12 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 	{
 		SPRT_16* poly = (SPRT_16*)polyTag;
 
+		const bool sharp = SharpActive();
+		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
+		g_splitCoverage = false;
 
-		MakeSprite(&poly->x0, &poly->u0, poly->clut, 16, 16, shadeTexOn, &poly->r0, gteIndex);
+		MakeSprite(&poly->x0, &poly->u0, poly->clut, 16, 16, shadeTexOn, &poly->r0, gteIndex, sharp);
 
 #if defined(DEBUG_POLY_COUNT)
 		polygon_count++;

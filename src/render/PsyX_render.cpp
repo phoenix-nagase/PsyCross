@@ -519,6 +519,7 @@ typedef struct
 	GLint projectionLoc;
 	GLint projection3DLoc;
 	GLint bilinearFilterLoc;
+	GLint blendKindLoc;
 	GLint ditherLoc;
 	GLint meshNearLoc;
 	GLint meshLightLoc;
@@ -760,6 +761,68 @@ GLint u_texelSizeLoc;
 	"	vec4 meshShade(vec4 texel) { return texel * v_color; }\n"
 #endif
 
+// A 2D primitive's sharp texture (PsyX_SetSharp2D; v_filter 2): the texels the pixel covers, by how
+// far the place in the texture moves from this pixel to the next, each by its share of the pixel. A
+// pixel within one texel, every pixel at a whole scale, is that texel as the nearest is, the same
+// bytes; one across the line between two texels is their blend by their shares (four, at a corner),
+// so that at a scale that is not whole every texel is as wide as the scale, not a pixel more or less
+// from one to the next. No texel is taken from outside v_rect (the primitive's own texels, first and
+// last), each goes through its palette first, and one the console does not draw has no share. What
+// the fragment is depends on how its split is blended (blendKind): its colour and its share of the
+// pixel as its alpha (1, BM_COVERAGE: not see-through; 2, BM_AVERAGE: a see-through texel half its
+// share), or its colour times its share (3, the modes that add or subtract). A share under a 34th is
+// none, so that a pixel whose side lies on the line between two texels, give or take the GL's
+// arithmetic, is one texel whole. Drawn smaller than it is (a pixel more than a texel), the nearest.
+// Needs the derivatives
+#if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
+#	define SHARP_2D_AVAILABLE 1
+#	define GPU_SHARP_SAMPLE \
+	"	void sharpTexel(vec2 T, float W, inout vec4 sum) {\n"\
+	"		if (W <= 0.0) return;\n"\
+	"		vec2 C = samplePSX(T + vec2(0.5));\n"\
+	"		if (C.r + C.g == 0.0) return;\n"\
+	"		vec4 L = lut(C);\n"\
+	"		if (blendKind > 1.5 && blendKind < 2.5) W *= 1.0 - L.w;\n"\
+	"		sum += vec4(L.rgb * W, W);\n"\
+	"	}\n"\
+	"	vec4 sharpTextureSample(vec2 P) {\n"\
+	"		vec2 d = abs(dFdx(P)) + abs(dFdy(P));\n"\
+	"		if (max(d.x, d.y) > 1.0) {\n"\
+	"			vec4 n = nearestTextureSample(P);\n"\
+	"			if (blendKind < 1.5) n.w = 1.0;\n"\
+	"			return n;\n"\
+	"		}\n"\
+	"		vec2 lo = floor(v_rect.xy + 0.5);\n"\
+	"		vec2 hi = floor(v_rect.zw + 0.5) + vec2(1.0);\n"\
+	"		vec2 a = clamp(P - 0.5 * d, lo, hi);\n"\
+	"		vec2 b = clamp(P + 0.5 * d, lo, hi);\n"\
+	"		vec2 t0 = min(floor(a), hi - vec2(1.0));\n"\
+	"		vec2 w = clamp((b - t0 - vec2(1.0)) / max(b - a, vec2(0.00001)), 0.0, 1.0);\n"\
+	"		w = clamp((w - 0.5) * 1.0625 + 0.5, 0.0, 1.0);\n"\
+	"		vec2 t1 = min(t0 + vec2(1.0), hi - vec2(1.0));\n"\
+	"		if ((w.x <= 0.0 || w.x >= 1.0) && (w.y <= 0.0 || w.y >= 1.0)) {\n"\
+	"			// one texel: as the nearest\n"\
+	"			vec2 C = samplePSX(mix(t0, t1, w) + vec2(0.5));\n"\
+	"			if (C.r + C.g == 0.0) { discard; }\n"\
+	"			vec4 n = lut(C);\n"\
+	"			n.w = blendKind < 1.5 ? 1.0 : 1.0 - n.w;\n"\
+	"			return n;\n"\
+	"		}\n"\
+	"		vec4 sum = vec4(0.0);\n"\
+	"		sharpTexel(t0, (1.0 - w.x) * (1.0 - w.y), sum);\n"\
+	"		sharpTexel(vec2(t1.x, t0.y), w.x * (1.0 - w.y), sum);\n"\
+	"		sharpTexel(vec2(t0.x, t1.y), (1.0 - w.x) * w.y, sum);\n"\
+	"		sharpTexel(t1, w.x * w.y, sum);\n"\
+	"		if (sum.w < 0.002) { discard; }\n"\
+	"		if (blendKind < 2.5) sum.rgb /= sum.w;\n"\
+	"		return sum;\n"\
+	"	}\n"
+#else
+#	define SHARP_2D_AVAILABLE 0
+#	define GPU_SHARP_SAMPLE \
+	"	vec4 sharpTextureSample(vec2 P) { return nearestTextureSample(P); }\n"
+#endif
+
 #define GPU_FRAGMENT_SAMPLE_SHADER(bit) \
 	GPU_FETCH_VRAM_FUNC\
 	GPU_ARRAY_FUNC\
@@ -818,10 +881,14 @@ GLint u_texelSizeLoc;
 	"		return t;\n"\
 	"	}\n"\
 	GPU_AVERAGED_SAMPLE\
+	"	uniform float blendKind;\n"\
+	GPU_SHARP_SAMPLE\
 	"	uniform int bilinearFilter;\n"\
 	"	void main() {\n"\
 	"		meshCut();\n"\
-	"		vec4 color = (v_average > 0.5) ? averagedTextureSample(v_texcoord.xy) : (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
+	"		vec4 color = (v_filter > 1.5) ? sharpTextureSample(v_texcoord.xy) : (v_average > 0.5) ? averagedTextureSample(v_texcoord.xy) : (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
+	"		// not see-through, in a split drawn by its fragments' shares (a sharp 2D one): whole\n"\
+	"		if (blendKind > 0.5 && blendKind < 1.5 && v_filter < 1.5 && v_average < 0.5) color.w = 1.0;\n"\
 	"		fragColor = dither(meshShade(color));\n"\
 	GPU_MESH_DEPTH\
 	"	}\n"
@@ -832,7 +899,7 @@ static const char* gpu_shader_common = R"(
 	varying vec4 v_page_clut;
 	varying float v_z;
 	varying vec4 v_rect;	// a filtered mesh's polygon: its texture's rectangle, the same at each corner
-	varying float v_filter;	// 1 for one
+	varying float v_filter;	// 1 for one; 2 for a 2D primitive's sharp texture (PsyX_SetSharp2D), v_rect its texels
 	varying float v_average;	// 1 for a mesh's polygon whose texture is averaged where it is drawn smaller
 	varying float v_depth;	// a depth-tested mesh's: what the vertex's depth is times, or a line's or a point's depth
 )" GPU_MESH_SHADE_VARYINGS;
@@ -868,7 +935,7 @@ const char* gpu_shader_32_rgba =
 // screen times its depth and the depth (a_zw.x), which may be zero or behind the camera: the GPU clips
 // its polygon at the near plane (the depth MeshNear) and divides
 #	define GTE_PERSPECTIVE_CORRECTION \
-		"	if (a_extra.w > 0.5) {\n"\
+		"	if (a_extra.w > 0.5 && a_extra.w < 4.5) {\n"\
 		"		gl_Position = Projection * vec4(a_position.xy, 0.0, a_zw.x);\n"\
 		"		gl_Position.z = a_zw.x - 2.0 * MeshNear;\n"\
 		"	} else {\n"\
@@ -896,8 +963,8 @@ const char* gpu_shader_32_rgba =
 	"		v_texcoord = a_texcoord;\n"\
 	"		v_texcoord.xy += a_extra.xy * 0.5;\n"\
 	"		v_rect = a_rect;\n"\
-	"		v_filter = ((a_extra.w > 1.5 && a_extra.w < 2.5) || a_extra.w > 3.5) ? 1.0 : 0.0;\n"\
-	"		v_average = a_extra.w > 2.5 ? 1.0 : 0.0;\n"\
+	"		v_filter = a_extra.w > 4.5 ? 2.0 : ((a_extra.w > 1.5 && a_extra.w < 2.5) || a_extra.w > 3.5) ? 1.0 : 0.0;\n"\
+	"		v_average = (a_extra.w > 2.5 && a_extra.w < 4.5) ? 1.0 : 0.0;\n"\
 	"		v_depth = a_zw.y;\n"\
 	GPU_MESH_SHADE_VERTEX\
 	"		v_color = a_color;\n"\
@@ -1832,6 +1899,7 @@ void GR_CompilePSXShader(PSXGPU_Shader* sh, const char* source)
 
 #if USE_OPENGL
 	sh->bilinearFilterLoc = glGetUniformLocation(sh->shader, "bilinearFilter");
+	sh->blendKindLoc = glGetUniformLocation(sh->shader, "blendKind");
 	sh->ditherLoc = glGetUniformLocation(sh->shader, "ditherOn");
 	sh->projectionLoc = glGetUniformLocation(sh->shader, "Projection");
 	sh->meshNearLoc = glGetUniformLocation(sh->shader, "MeshNear");
@@ -2874,6 +2942,24 @@ void GR_SetMeshShade(const void* shade)
 		glUniform4f(sh->meshFogLoc, s->fogStart, s->fog ? 1.0f / (s->fogEnd - s->fogStart) : 0.0f, s->fogEase, s->fog == 2 ? 1.0f : 0.0f);
 	if (sh->meshFogColourLoc != -1)
 		glUniform3fv(sh->meshFogColourLoc, 1, s->fogColour);
+#endif
+}
+
+// 2D primitives' sharp textures (PsyX_SetSharp2D): whether there are any, and how the split drawn next
+// is blended, for the shader GR_SetTexture has chosen (GPU_SHARP_SAMPLE)
+int GR_Sharp2DAvailable(void)
+{
+	return SHARP_2D_AVAILABLE;
+}
+
+void GR_SetBlendKind(BlendMode blendMode)
+{
+#if USE_OPENGL
+	const PSXGPU_Shader* sh = g_curPsxShader;
+
+	if (!sh || sh->blendKindLoc == -1)
+		return;
+	glUniform1f(sh->blendKindLoc, blendMode == BM_NONE ? 0.0f : blendMode == BM_COVERAGE ? 1.0f : blendMode == BM_AVERAGE ? 2.0f : 3.0f);
 #endif
 }
 

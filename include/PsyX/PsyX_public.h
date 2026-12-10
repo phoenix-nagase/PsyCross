@@ -244,6 +244,22 @@ extern double PsyX_ThreadSeconds(void);
    (PsyX_Mesh_Line), which have their own width */
 extern void PsyX_SetLineWidth(float width);
 
+/* 2D primitives' textures sharp at every scale (1), or the console's nearest texel (0, the default). At
+   a scale that is not whole (a 1920x1080 window draws at four and a half times the console's 320x240)
+   the nearest texel makes texels four pixels wide and five by turns, and text uneven. Sharp, a pixel
+   within one texel is that texel, as before; a pixel across the line between two texels is their blend
+   by the share of the pixel each covers, each looked up in its palette first, so every texel is as wide
+   as the scale. At a whole scale every pixel is within one texel: the same picture as the nearest's. A
+   texel the console does not draw (all zero) has no share, and the pixel is drawn by the share of those
+   that are, over what is behind it; a see-through primitive is blended by its mode with that share. No
+   texel is taken from outside the primitive's own. For textured rectangles (SPRT, SPRT_8, SPRT_16) and
+   for textured quads (POLY_FT4, POLY_GT4) that are upright rectangles of the screen with an upright
+   rectangle of their texture, no corner one the GTE projected, drawn on screen and no smaller than their
+   texture; not for meshes (PsyX_Mesh_SetFilter), nor for what is drawn into VRAM.
+   PsyX_Sharp2DAvailable: whether the GL can (OpenGL 3, OpenGL ES 3); without, the call does nothing */
+extern void PsyX_SetSharp2D(int on);
+extern int PsyX_Sharp2DAvailable(void);
+
 /* The columns the wide view adds on each side of the display now (0 without one): a game culls
    what it projects past -margin and width + margin */
 extern int PsyX_GetWideMargin(void);
