@@ -524,6 +524,7 @@ typedef struct
 	GLint projectionLoc;
 	GLint projection3DLoc;
 	GLint bilinearFilterLoc;
+	GLint ditherLoc;
 	GLint meshNearLoc;
 	GLint texelSizeLoc;
 	GLint texLoc;
@@ -597,9 +598,10 @@ GLint u_texelSizeLoc;
 		"		+2.0,  -2.0,  +3.0,  -1.0,\n"\
 		"		-3.0,  +1.0,  -4.0,  +0.0,\n"\
 		"		+3.0,  -1.0,  +2.0,  -2.0) / 255.0;\n"\
+		"	uniform float ditherOn;\n"\
 		"	vec4 dither(vec4 color) {\n"\
 		"		ivec2 dc = ivec2(fract(gl_FragCoord.xy / 4.0) * 4.0);\n"\
-		"		color.xyz += vec3(c_dither[dc.x][dc.y] * v_texcoord.w);\n"\
+		"		color.xyz += vec3(c_dither[dc.x][dc.y] * v_texcoord.w * ditherOn);\n"\
 		"		return color;\n"\
 		"	}\n"
 
@@ -640,6 +642,31 @@ GLint u_texelSizeLoc;
 	"		t.w = 1.0 - t.w;\n"\
 	"		return t;\n"\
 	"	}\n"\
+	"	// a mesh's filtered texture (PsyX_Mesh_SetFilter): the four texels about P, none from outside\n"\
+	"	// v_rect, each through its palette, weighed by its nearness and not at all when the console\n"\
+	"	// does not draw it; see-through or not as the nearest texel is\n"\
+	"	vec4 filteredTextureSample(vec2 P) {\n"\
+	"		vec2 lo = floor(v_rect.xy + 0.5);\n"\
+	"		vec2 hi = floor(v_rect.zw + 0.5);\n"\
+	"		vec2 Q = P - vec2(0.5);\n"\
+	"		vec2 frac = fract(Q);\n"\
+	"		vec2 p0 = clamp(floor(Q), lo, hi);\n"\
+	"		vec2 p1 = clamp(floor(Q) + vec2(1.0), lo, hi);\n"\
+	"		vec2 C11 = samplePSX(p0);\n"\
+	"		vec2 C21 = samplePSX(vec2(p1.x, p0.y));\n"\
+	"		vec2 C12 = samplePSX(vec2(p0.x, p1.y));\n"\
+	"		vec2 C22 = samplePSX(p1);\n"\
+	"		float w11 = float(C11.r + C11.g > 0.0) * (1.0 - frac.x) * (1.0 - frac.y);\n"\
+	"		float w21 = float(C21.r + C21.g > 0.0) * frac.x * (1.0 - frac.y);\n"\
+	"		float w12 = float(C12.r + C12.g > 0.0) * (1.0 - frac.x) * frac.y;\n"\
+	"		float w22 = float(C22.r + C22.g > 0.0) * frac.x * frac.y;\n"\
+	"		float sum = w11 + w21 + w12 + w22;\n"\
+	"		if (sum < 0.5) { discard; }\n"\
+	"		vec4 t = (lut(C11) * w11 + lut(C21) * w21 + lut(C12) * w12 + lut(C22) * w22) / sum;\n"\
+	"		vec2 N = samplePSX(clamp(floor(P), lo, hi));\n"\
+	"		t.w = (N.r + N.g > 0.0) ? 1.0 - lut(N).w : 1.0 - step(0.5, t.w);\n"\
+	"		return t;\n"\
+	"	}\n"\
 	"	vec4 nearestTextureSample(vec2 P) {\n"\
 	"		vec2 rg = samplePSX(P);\n"\
 	"		float rgm = rg.x + rg.y;\n"\
@@ -650,7 +677,7 @@ GLint u_texelSizeLoc;
 	"	}\n"\
 	"	uniform int bilinearFilter;\n"\
 	"	void main() {\n"\
-	"		vec4 color = (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
+	"		vec4 color = (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
 	"		fragColor = dither(color * v_color);\n"\
 	"	}\n"
 	
@@ -659,6 +686,8 @@ static const char* gpu_shader_common = R"(
 	varying vec4 v_color;
 	varying vec4 v_page_clut;
 	varying float v_z;
+	varying vec4 v_rect;	// a filtered mesh's polygon: its texture's rectangle, the same at each corner
+	varying float v_filter;	// 1 for one
 )";
 
 const char* gpu_shader_4 = GPU_FRAGMENT_SAMPLE_SHADER(4);
@@ -708,6 +737,7 @@ const char* gpu_shader_32_rgba =
 	"	attribute vec4 a_color;\n"\
 	"	attribute vec4 a_extra; // texcoord.xy ofs, unused.xy\n"\
 	"	attribute vec4 a_zw;\n"\
+	"	attribute vec4 a_rect;\n"\
 	"	uniform mat4 Projection;\n"\
 	"	uniform mat4 Projection3D;\n"\
 	"	uniform float MeshNear;\n"\
@@ -715,6 +745,8 @@ const char* gpu_shader_32_rgba =
 	"	void main() {\n"\
 	"		v_texcoord = a_texcoord;\n"\
 	"		v_texcoord.xy += a_extra.xy * 0.5;\n"\
+	"		v_rect = a_rect;\n"\
+	"		v_filter = a_extra.w > 1.5 ? 1.0 : 0.0;\n"\
 	"		v_color = a_color;\n"\
 	"		v_color.xyz *= a_texcoord.z;\n"\
 	"		v_page_clut.x = fract(a_position.z / 16.0) * 1024.0;\n"\
@@ -892,6 +924,7 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 	glBindAttribLocation(program, a_texcoord, "a_texcoord");
 	glBindAttribLocation(program, a_color, "a_color");
 	glBindAttribLocation(program, a_extra, "a_extra");
+	glBindAttribLocation(program, a_rect, "a_rect");
 
 #if USE_PGXP || USE_SUBPIXEL_VERTICES
 	glBindAttribLocation(program, a_zw, "a_zw");
@@ -1008,6 +1041,32 @@ void PsyX_DestroyRGBATexture(unsigned int texture)
 
 
 static int g_wideView = 0;
+static int g_dither = 1;			// PsyX_SetDither
+static int g_screenSamplesWanted = 1;	// PsyX_SetScreenSamples
+static int g_screenSamples = 1;		// the screen's render target's, as it was made
+
+extern "C" void PsyX_SetDither(int on)
+{
+	g_dither = on != 0;
+}
+
+// Multisampled renderbuffers: desktop GL 3 and OpenGL ES 3
+#if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
+#define SCREEN_MULTISAMPLE 1
+#else
+#define SCREEN_MULTISAMPLE 0
+#endif
+
+extern "C" int PsyX_SetScreenSamples(int samples)
+{
+#if SCREEN_MULTISAMPLE
+	g_screenSamplesWanted = samples >= 8 ? 8 : samples >= 4 ? 4 : samples >= 2 ? 2 : 1;
+#else
+	(void)samples;
+	g_screenSamplesWanted = 1;
+#endif
+	return g_screenSamplesWanted;
+}
 static int g_keepAspect = 0;
 
 extern "C" void PsyX_SetWideView(int on)
@@ -1082,6 +1141,12 @@ int GR_TallMargin()
 GLuint		g_glScreenFramebuffer = 0;
 GLuint		g_glScreenDepthStencil = 0;
 TextureID	g_screenTexture = 0;
+// Multisampled (PsyX_SetScreenSamples), the screen is drawn to renderbuffers, g_glScreenFramebuffer's, and
+// g_screenTexture is their resolved copy, g_glScreenResolveFramebuffer's: brought up to date where it is
+// read (GR_ResolveScreen)
+GLuint		g_glScreenResolveFramebuffer = 0;
+GLuint		g_glScreenColor = 0;
+static int	g_screenTargetWidth = 0, g_screenTargetHeight = 0;
 int			g_screenScale = 0;
 
 static ShaderID	g_screenShader = 0;
@@ -1221,6 +1286,52 @@ static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, 
 		glDisable(GL_SCISSOR_TEST);
 }
 
+// The samples the screen's render target can have of those wanted (PsyX_SetScreenSamples)
+static int GR_WantedScreenSamples()
+{
+#if SCREEN_MULTISAMPLE
+	GLint most = 1;
+	if (g_screenSamplesWanted > 1)
+		glGetIntegerv(GL_MAX_SAMPLES, &most);
+	int samples = g_screenSamplesWanted;
+	while (samples > 1 && samples > most)
+		samples /= 2;
+	return samples;
+#else
+	return 1;
+#endif
+}
+
+// A multisampled screen's resolved copy (g_screenTexture) brought up to date in a rectangle of the
+// target's pixels, before it is read; the screen's framebuffer is bound after, as before. Nothing to do
+// for a target that is not multisampled
+static void GR_ResolveScreen(int x, int y, int w, int h)
+{
+#if SCREEN_MULTISAMPLE
+	if (g_screenSamples <= 1 || !g_glScreenResolveFramebuffer)
+		return;
+
+	if (x < 0) { w += x; x = 0; }
+	if (y < 0) { h += y; y = 0; }
+	if (x + w > g_screenTargetWidth) w = g_screenTargetWidth - x;
+	if (y + h > g_screenTargetHeight) h = g_screenTargetHeight - y;
+	if (w <= 0 || h <= 0)
+		return;
+
+	// a blit is cut by the scissor
+	if (g_PreviousScissorState)
+		glDisable(GL_SCISSOR_TEST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, g_glScreenFramebuffer);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glScreenResolveFramebuffer);
+	glBlitFramebuffer(x, y, x + w, y + h, x, y, x + w, y + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	if (g_PreviousScissorState)
+		glEnable(GL_SCISSOR_TEST);
+#else
+	(void)x; (void)y; (void)w; (void)h;
+#endif
+}
+
 // Makes the screen's render target at the scale and with the room the window wants, keeping what VRAM's
 // part of it held
 static void GR_UpdateScreenTarget()
@@ -1228,8 +1339,13 @@ static void GR_UpdateScreenTarget()
 	const int margin = GR_WantedScreenMargin();
 	const int rows = GR_WantedScreenRows();
 	const int scale = GR_WantedScreenScale(margin, rows);
-	if (scale == g_screenScale && margin == g_screenMargin && rows == g_screenRows)
+	const int samples = GR_WantedScreenSamples();
+	if (scale == g_screenScale && margin == g_screenMargin && rows == g_screenRows && samples == g_screenSamples)
 		return;
+
+	// what the last one held, for the copy below
+	if (g_screenTexture)
+		GR_ResolveScreen(0, 0, g_screenTargetWidth, g_screenTargetHeight);
 
 	const int oldMargin = g_screenMargin;
 	const int oldRows = g_screenRows;
@@ -1252,6 +1368,34 @@ static void GR_UpdateScreenTarget()
 		glDeleteRenderbuffers(1, &g_glScreenDepthStencil);
 	glGenRenderbuffers(1, &g_glScreenDepthStencil);
 
+#if SCREEN_MULTISAMPLE
+	if (g_glScreenColor)
+	{
+		glDeleteRenderbuffers(1, &g_glScreenColor);
+		g_glScreenColor = 0;
+	}
+	if (samples > 1)
+	{
+		// the texture is the resolved copy's; the screen is drawn to renderbuffers of so many samples
+		if (!g_glScreenResolveFramebuffer)
+			glGenFramebuffers(1, &g_glScreenResolveFramebuffer);
+		glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenResolveFramebuffer);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+		GR_ClearRect(0, 0, width, height, 0.0f, 0.0f, 0.0f, GL_COLOR_BUFFER_BIT);
+
+		glGenRenderbuffers(1, &g_glScreenColor);
+		glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+		glBindRenderbuffer(GL_RENDERBUFFER, g_glScreenColor);
+		glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, width, height);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_glScreenColor);
+		glBindRenderbuffer(GL_RENDERBUFFER, g_glScreenDepthStencil);
+		glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH24_STENCIL8, width, height);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_glScreenDepthStencil);
+	}
+	else
+#endif
+	{
 	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
 
@@ -1263,8 +1407,9 @@ static void GR_UpdateScreenTarget()
 	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
 #endif
 	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_glScreenDepthStencil);
+	}
 
-	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+	if (samples <= 1 && glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 	{
 		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
 		glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, width, height);
@@ -1292,6 +1437,9 @@ static void GR_UpdateScreenTarget()
 	g_screenScale = scale;
 	g_screenMargin = margin;
 	g_screenRows = rows;
+	g_screenSamples = samples;
+	g_screenTargetWidth = width;
+	g_screenTargetHeight = height;
 }
 
 static void GR_InitialiseScreen()
@@ -1337,6 +1485,16 @@ static void GR_BindScreen()
 // black bars where it does not fill the window; otherwise it fills the window
 static void GR_ShowScreen()
 {
+	if (activeDispEnv.disp.w > 0 && activeDispEnv.disp.h > 0)
+	{
+		// a multisampled screen's copy of what is shown
+		const int m = GR_WideMargin();
+		const int r = GR_TallMargin();
+		int x, y, w, h;
+		GR_ScreenRect(activeDispEnv.disp.x - m, activeDispEnv.disp.y - r, activeDispEnv.disp.w + 2 * m, activeDispEnv.disp.h + 2 * r, &x, &y, &w, &h);
+		GR_ResolveScreen(x, y, w, h);
+	}
+
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	GR_SetViewPort(0, 0, g_windowWidth, g_windowHeight);
 
@@ -1384,6 +1542,7 @@ void GR_CompilePSXShader(PSXGPU_Shader* sh, const char* source)
 
 #if USE_OPENGL
 	sh->bilinearFilterLoc = glGetUniformLocation(sh->shader, "bilinearFilter");
+	sh->ditherLoc = glGetUniformLocation(sh->shader, "ditherOn");
 	sh->projectionLoc = glGetUniformLocation(sh->shader, "Projection");
 	sh->meshNearLoc = glGetUniformLocation(sh->shader, "MeshNear");
 	sh->texelSizeLoc = glGetUniformLocation(sh->shader, "texelSize");
@@ -1714,6 +1873,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 	GLint lutLoc = 0;
 	GLint bilinearFilterLoc = 0;
 	GLint meshNearLoc = -1;
+	GLint ditherLoc = -1;
 	switch (texFormat)
 	{
 	case TF_4_BIT:
@@ -1721,6 +1881,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		bilinearFilterLoc = g_gpu_shader_4.bilinearFilterLoc;
 		u_projectionLoc = g_gpu_shader_4.projectionLoc;
 		meshNearLoc = g_gpu_shader_4.meshNearLoc;
+		ditherLoc = g_gpu_shader_4.ditherLoc;
 		u_projection3DLoc = g_gpu_shader_4.projection3DLoc;
 		texLoc = g_gpu_shader_4.texLoc;
 		lutLoc = g_gpu_shader_4.lutLoc;
@@ -1731,6 +1892,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		bilinearFilterLoc = g_gpu_shader_8.bilinearFilterLoc;
 		u_projectionLoc = g_gpu_shader_8.projectionLoc;
 		meshNearLoc = g_gpu_shader_8.meshNearLoc;
+		ditherLoc = g_gpu_shader_8.ditherLoc;
 		u_projection3DLoc = g_gpu_shader_8.projection3DLoc;
 		texLoc = g_gpu_shader_8.texLoc;
 		lutLoc = g_gpu_shader_8.lutLoc;
@@ -1741,6 +1903,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		bilinearFilterLoc = g_gpu_shader_16.bilinearFilterLoc;
 		u_projectionLoc = g_gpu_shader_16.projectionLoc;
 		meshNearLoc = g_gpu_shader_16.meshNearLoc;
+		ditherLoc = g_gpu_shader_16.ditherLoc;
 		u_projection3DLoc = g_gpu_shader_16.projection3DLoc;
 		texLoc = g_gpu_shader_16.texLoc;
 		lutLoc = g_gpu_shader_16.lutLoc;
@@ -1751,6 +1914,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		bilinearFilterLoc = -1;
 		u_projectionLoc = g_gpu_shader_32_rgba.projectionLoc;
 		meshNearLoc = g_gpu_shader_32_rgba.meshNearLoc;
+		ditherLoc = g_gpu_shader_32_rgba.ditherLoc;
 		u_projection3DLoc = g_gpu_shader_32_rgba.projection3DLoc;
 		texLoc = g_gpu_shader_32_rgba.texLoc;
 		lutLoc = -1;
@@ -1771,6 +1935,8 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		glUniform1i(bilinearFilterLoc, g_cfg_bilinearFiltering);
 	if (meshNearLoc != -1)
 		glUniform1f(meshNearLoc, g_meshNear);
+	if (ditherLoc != -1)
+		glUniform1f(ditherLoc, g_dither ? 1.0f : 0.0f);
 #endif
 
 	if (g_lastBoundTexture == texture) {
@@ -2133,7 +2299,9 @@ void GR_StoreFrameBuffer(int x, int y, int w, int h)
 		int sx, sy, sw, sh;
 		GR_ScreenRect(x, y, w, h, &sx, &sy, &sw, &sh);
 
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, g_glScreenFramebuffer);	// source is the screen
+		// (a multisampled screen's resolved copy: a blit from many samples cannot scale)
+		GR_ResolveScreen(sx, sy, sw, sh);
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, g_screenSamples > 1 ? g_glScreenResolveFramebuffer : g_glScreenFramebuffer);	// source is the screen
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glBlitFramebuffer);
 
 		glBlitFramebuffer(sx, sy, sx + sw, sy + sh, x, y + h, x + w, y, GL_COLOR_BUFFER_BIT, GL_LINEAR);
@@ -2381,6 +2549,7 @@ void GR_BindVertexBuffer()
 	glEnableVertexAttribArray(a_texcoord);
 	glEnableVertexAttribArray(a_color);
 	glEnableVertexAttribArray(a_extra);
+	glEnableVertexAttribArray(a_rect);
 
 #if USE_PGXP
 	glVertexAttribPointer(a_position, 4, GL_FLOAT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, x));
@@ -2399,6 +2568,7 @@ void GR_BindVertexBuffer()
 	glVertexAttribPointer(a_texcoord, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, u));
 	glVertexAttribPointer(a_color, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GrVertex), (const void*)offsetof(GrVertex, r));
 	glVertexAttribPointer(a_extra, 4, GL_BYTE, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, tcx));
+	glVertexAttribPointer(a_rect, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, fu0));
 
 	g_curVertexBuffer++;
 	g_curVertexBuffer &= 1;

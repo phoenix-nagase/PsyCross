@@ -134,7 +134,9 @@ typedef struct
 	u_char		u, v, bright, dither;
 	u_char		r, g, b, a;
 
-	char		tcx, tcy, _p0, _p1;
+	char		tcx, tcy, _p0, _p1;	// _p1: 1 a mesh's vertex (homogeneous), 2 one whose texture is filtered
+
+	u_char		fu0, fv0, fu1, fv1;	// a filtered mesh's polygon: the texture's rectangle it is filtered within
 } GrVertex;
 #pragma pack(pop)
 
@@ -145,6 +147,7 @@ typedef enum
 	a_texcoord,
 	a_color,
 	a_extra,
+	a_rect,
 } ShaderAttrib;
 
 typedef enum

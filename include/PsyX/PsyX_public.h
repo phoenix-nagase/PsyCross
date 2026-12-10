@@ -191,6 +191,18 @@ extern void PsyX_Subpixel_Perspective(int on);
    the display alone */
 extern void PsyX_SetWideView(int on);
 
+/* The console's dither on the polygons that have it (shaded ones, and textured ones in a drawing
+   environment or a texture page that asks for it): 1, the default, adds its 4 by 4 pattern, a pixel
+   of the screen's render target a cell; 0 draws them plain */
+extern void PsyX_SetDither(int on);
+
+/* The samples a pixel of the screen's render target has, for smooth edges: 1 (the default) none
+   beyond the pixel's middle; 2, 4 or 8 multisampled, as far as the GL has them, and resolved when the
+   screen is shown or read. It costs that many times the target's memory. Where the GL has no
+   multisampled renderbuffers (OpenGL ES 2) it stays 1. Returns the samples in use from the next
+   time the target is made */
+extern int PsyX_SetScreenSamples(int samples);
+
 /* The columns the wide view adds on each side of the display now (0 without one): a game culls
    what it projects past -margin and width + margin */
 extern int PsyX_GetWideMargin(void);
@@ -332,6 +344,21 @@ extern void PsyX_Mesh_SetProjection(float h, float ofx, float ofy);
 
 /* The depth of the near plane, in the camera's units (1 by default): what is nearer is clipped */
 extern void PsyX_Mesh_SetNear(float z);
+
+/* The meshes' textures filtered (1) or the console's nearest texel (0, the default). Filtered, a
+   pixel of a mesh's textured polygon is the four texels about it, weighed by how near each is
+   (bilinear), each looked up in its palette first; a texel the console does not draw (all zero) has no
+   weight, and where the four are mostly such the pixel is not drawn. No texel is taken from outside
+   the rectangle of the polygon's own corners in the texture (PsyX_Mesh_Rect gives another), so what
+   lies beside it in VRAM does not bleed in. Whether a texel is see-through (its top bit) is the
+   nearest's. Polygons that are not meshes are as before */
+extern void PsyX_Mesh_SetFilter(int on);
+
+/* The rectangle of the texture the polygons added to the mesh from now on are filtered within
+   (PsyX_Mesh_SetFilter): its first and last columns and rows, for polygons that are pieces of one
+   stretch of texture (a quad fanned about its middle). NULL: each polygon's own corners' (the default
+   for each mesh begun) */
+extern void PsyX_Mesh_Rect(const unsigned char* u0v0u1v1);
 
 /* Since the start: the meshes drawn, their polygons, and the polygons left out (a packet too old,
    or more vertices than a scene's buffer holds). Any may be NULL */

@@ -2344,6 +2344,29 @@ static int ProcessMesh(P_TAG* polyTag)
 		GrVertex* vertex = &g_vertexBuffer[g_vertexIndex];
 		const unsigned char dither = textured ? (GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd) : gouraud;
 		memset(vertex, 0, sizeof(GrVertex) * count);
+
+		// filtered (PsyX_Mesh_SetFilter), the texture's rectangle no texel is taken from outside of:
+		// the one given (PsyX_Mesh_Rect), or the corners' own, less the last column and row when it
+		// has more than one (a polygon whose corners are at 0 and 64 draws the texels 0 to 63, the
+		// last only at its very edge; the next texture begins at 64)
+		const bool filtered = textured && g_meshFilter;
+		unsigned char rect[4] = { 255, 255, 0, 0 };
+		if (filtered && m.rect)
+			memcpy(rect, m.rect_uv, sizeof(rect));
+		else if (filtered)
+		{
+			for (int i = 0; i < count; i++)
+			{
+				const PsyX_MeshVertex& s = m.v[i];
+				if (rect[0] > s.u) rect[0] = s.u;
+				if (rect[1] > s.v) rect[1] = s.v;
+				if (rect[2] < s.u) rect[2] = s.u;
+				if (rect[3] < s.v) rect[3] = s.v;
+			}
+			if (rect[2] > rect[0]) rect[2]--;
+			if (rect[3] > rect[1]) rect[3]--;
+		}
+
 		for (int i = 0; i < count; i++)
 		{
 			const PsyX_MeshVertex& s = m.v[count == 4 ? quadOrder[i] : i];
@@ -2353,7 +2376,7 @@ static int ProcessMesh(P_TAG* polyTag)
 			v.y = s.y * h + cy * s.z;
 			v.w = s.z;
 			v._p0 = 1;	// projected
-			v._p1 = 1;	// homogeneous
+			v._p1 = filtered ? 2 : 1;	// homogeneous; its texture filtered
 			if (textured)
 			{
 				v.u = s.u;
@@ -2361,6 +2384,13 @@ static int ProcessMesh(P_TAG* polyTag)
 				v.page = m.tpage;
 				v.clut = m.clut;
 				v.bright = 2;
+				if (filtered)
+				{
+					v.fu0 = rect[0];
+					v.fv0 = rect[1];
+					v.fu1 = rect[2];
+					v.fv1 = rect[3];
+				}
 			}
 			else
 				v.bright = 1;

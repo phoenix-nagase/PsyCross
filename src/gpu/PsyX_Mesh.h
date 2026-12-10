@@ -15,7 +15,9 @@ typedef struct
 	unsigned char	count;		// 3 or 4; a line 2, a point 1
 	unsigned short	tpage;
 	unsigned short	clut;
-	unsigned short	pad;
+	unsigned char	rect;		// its texture is filtered within rect_uv (PsyX_Mesh_Rect), not its own corners'
+	unsigned char	pad;
+	unsigned char	rect_uv[4];	// the first and last columns and rows
 	float			width;		// a line's or a point's, in the console's pixels
 	PsyX_MeshVertex	v[4];
 } MeshPolygon;
@@ -40,6 +42,9 @@ extern const Mesh* Mesh_Find(unsigned int word0, unsigned int word1, Mesh* out);
 
 // The depth nearer than which meshes are clipped (PsyX_Mesh_SetNear)
 extern float g_meshNear;
+
+// The meshes' textures filtered (PsyX_Mesh_SetFilter)
+extern int g_meshFilter;
 
 // Counted as they are drawn (PsyX_Mesh_Counts)
 extern unsigned int g_meshesDrawn, g_meshPolygonsDrawn, g_meshPolygonsDropped;

@@ -24,6 +24,7 @@
 #include "psx/gtereg.h"
 
 #include <vector>
+#include <string.h>
 
 #define MESH_CODE		0xB3000000u
 #define MESH_INDEX_BITS	23
@@ -45,6 +46,9 @@ static DR_PSYX_MESH* g_meshPacket = NULL;	// the mesh begun, or NULL
 static float g_meshH = 0.0f, g_meshOfx = 0.0f, g_meshOfy = 0.0f;	// PsyX_Mesh_SetProjection; h 0 for the GTE's
 
 float g_meshNear = 1.0f;
+int g_meshFilter = 0;
+static int g_meshRectOn = 0;				// PsyX_Mesh_Rect: the polygons added are filtered within g_meshRect
+static unsigned char g_meshRect[4];
 unsigned int g_meshesDrawn = 0, g_meshPolygonsDrawn = 0, g_meshPolygonsDropped = 0;
 
 extern "C" void PsyX_Mesh_SetProjection(float h, float ofx, float ofy)
@@ -57,6 +61,18 @@ extern "C" void PsyX_Mesh_SetProjection(float h, float ofx, float ofy)
 extern "C" void PsyX_Mesh_SetNear(float z)
 {
 	g_meshNear = z > 0.0f ? z : 1.0f;
+}
+
+extern "C" void PsyX_Mesh_SetFilter(int on)
+{
+	g_meshFilter = on != 0;
+}
+
+extern "C" void PsyX_Mesh_Rect(const unsigned char* u0v0u1v1)
+{
+	g_meshRectOn = u0v0u1v1 != NULL;
+	if (u0v0u1v1)
+		memcpy(g_meshRect, u0v0u1v1, sizeof(g_meshRect));
 }
 
 extern "C" void PsyX_Mesh_Counts(unsigned int* meshes, unsigned int* polygons, unsigned int* dropped)
@@ -73,6 +89,8 @@ extern "C" void PsyX_Mesh_Begin(void* packet)
 {
 	DR_PSYX_MESH* p = (DR_PSYX_MESH*)packet;
 	std::vector<MeshRecord>& records = g_meshRecords[g_meshBuffer];
+
+	g_meshRectOn = 0;
 
 	// until it is ended the packet draws nothing: two words the GPU's parser passes over
 	setlen(p, 2);
@@ -131,7 +149,9 @@ extern "C" void PsyX_Mesh_Add(int code, int tpage, int clut, const PsyX_MeshVert
 	m.count = (code & 0x08) ? 4 : 3;
 	m.tpage = (unsigned short)tpage;
 	m.clut = (unsigned short)clut;
+	m.rect = (unsigned char)g_meshRectOn;
 	m.pad = 0;
+	memcpy(m.rect_uv, g_meshRect, sizeof(m.rect_uv));
 	m.width = 0.0f;
 	for (int i = 0; i < m.count; i++)
 		m.v[i] = v[i];
@@ -148,6 +168,7 @@ static void MeshAddFlat(int code, int count, const PsyX_MeshVertex* v, float wid
 	m.count = (unsigned char)count;
 	m.tpage = 0;
 	m.clut = 0;
+	m.rect = 0;
 	m.pad = 0;
 	m.width = width > 0.0f ? width : 1.0f;
 	for (int i = 0; i < count; i++)
