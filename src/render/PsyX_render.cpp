@@ -708,7 +708,7 @@ GLint u_texelSizeLoc;
 //   corner): the light on each of the three lights MeshLight times the normal, 0 to 0x7FFF, and the
 //   colour MeshBack plus MeshLightColour times those, 0 to 1, as NCS has them without its roundings;
 //   times what a corner's colour is multiplied by (v_texcoord.z: twice for a textured polygon);
-// - in the fog: the texel on its way to MeshFogColour by its depth (the reciprocal of
+// - in the fog: the texel times the colour on its way to MeshFogColour by its depth (the reciprocal of
 //   gl_FragCoord.w, a mesh's vertex being homogeneous): k from MeshFog's start (x) to its end (by
 //   y, the reciprocal of the way), eased by z; with w, not drawn from the end.
 #if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
@@ -738,7 +738,9 @@ GLint u_texelSizeLoc;
 	"				float k = (1.0 / gl_FragCoord.w - MeshFog.x) * MeshFog.y;\n"\
 	"				if (MeshFog.w > 0.5 && k >= 1.0) { discard; }\n"\
 	"				k = clamp(k, 0.0, 1.0);\n"\
+	"				texel *= c;\n"\
 	"				texel.xyz = mix(texel.xyz, MeshFogColour, k + MeshFog.z * k * (1.0 - k));\n"\
+	"				return texel;\n"\
 	"			}\n"\
 	"		}\n"\
 	"		return texel * c;\n"\

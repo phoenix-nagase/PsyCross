@@ -448,11 +448,11 @@ extern void PsyX_Mesh_Depth(int mode, float nearer);
 
    PsyX_Mesh_Fog: the polygons added from now on (until changed; it is not reset when a mesh is
    begun) fade into a colour with their depth, pixel by pixel: none nearer than start, wholly from
-   end, in the camera's units; between, a pixel's texel (through its palette, filtered or averaged
-   as it is) or an untextured polygon's white is on its way to rgb (0 to 1 each) by k + ease k (1 - k),
-   k its depth's part of the way from start to end: ease 0 evenly, 1 for k (2 - k), fast at first.
-   The corners' colours then modulate it. With cut, what is at end and past it is not drawn. A game
-   that fades its palettes step by step gives the unfaded palette here. rgb NULL: no fog (the default).
+   end, in the camera's units; between, a pixel's colour (its texel, through its palette, filtered or
+   averaged as it is, times the corners' colour or the light's) is on its way to rgb (0 to 1 each)
+   by k + ease k (1 - k), k its depth's part of the way from start to end: ease 0 evenly, 1 for
+   k (2 - k), fast at first. With cut, what is at end and past it is not drawn. A game that fades
+   its palettes step by step gives the unfaded palette here. rgb NULL: no fog (the default).
 
    PsyX_Mesh_ShadingAvailable: whether there is shading per pixel (OpenGL 3, OpenGL ES 3). Without,
    both calls do nothing and a polygon is drawn with its corners' colours: a game asks, and gives the
