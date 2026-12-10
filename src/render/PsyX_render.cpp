@@ -520,6 +520,7 @@ typedef struct
 	GLint projection3DLoc;
 	GLint bilinearFilterLoc;
 	GLint blendKindLoc;
+	GLint sharpAxesLoc;
 	GLint ditherLoc;
 	GLint meshNearLoc;
 	GLint meshLightLoc;
@@ -773,13 +774,18 @@ GLint u_texelSizeLoc;
 // share), or its colour times its share (3, the modes that add or subtract). A share under a 34th is
 // none, so that a pixel whose side lies on the line between two texels, give or take the GL's
 // arithmetic, is one texel whole. Drawn smaller than it is (a pixel more than a texel), the nearest.
-// Needs the derivatives
+// Across or down, where the screen's scale is whole or within a 20th of it (sharpAxes 0), or a texel
+// is that near a whole number of pixels, the texel is the nearest: the texels are even there already
+// (at 1280x720 with a wide view's margins the scale across is 3.005: one texel in two hundred a pixel
+// wider), and blending would only soften what is placed between pixels: taken as
+// nearestTextureSample takes it, the same texel in every case, so at a whole scale the picture is the
+// nearest texel's whatever is drawn and wherever. Needs the derivatives
 #if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
 #	define SHARP_2D_AVAILABLE 1
 #	define GPU_SHARP_SAMPLE \
 	"	void sharpTexel(vec2 T, float W, inout vec4 sum) {\n"\
 	"		if (W <= 0.0) return;\n"\
-	"		vec2 C = samplePSX(T + vec2(0.5));\n"\
+	"		vec2 C = samplePSX(T);\n"\
 	"		if (C.r + C.g == 0.0) return;\n"\
 	"		vec4 L = lut(C);\n"\
 	"		if (blendKind > 1.5 && blendKind < 2.5) W *= 1.0 - L.w;\n"\
@@ -799,20 +805,28 @@ GLint u_texelSizeLoc;
 	"		vec2 t0 = min(floor(a), hi - vec2(1.0));\n"\
 	"		vec2 w = clamp((b - t0 - vec2(1.0)) / max(b - a, vec2(0.00001)), 0.0, 1.0);\n"\
 	"		w = clamp((w - 0.5) * 1.0625 + 0.5, 0.0, 1.0);\n"\
+	"		// across or down, a scale that is whole or nearly: the nearest texel, taken at the place\n"\
+	"		// itself as nearestTextureSample takes it (at a multisampled edge too, where the place is\n"\
+	"		// past the primitive's)\n"\
+	"		vec2 s = vec2(1.0) / max(d, vec2(0.0001));\n"\
+	"		vec2 soft = sharpAxes * step(vec2(0.05), abs(s - floor(s + vec2(0.5))));\n"\
+	"		w *= soft;\n"\
 	"		vec2 t1 = min(t0 + vec2(1.0), hi - vec2(1.0));\n"\
+	"		vec2 c0 = mix(P, t0 + vec2(0.5), soft);\n"\
+	"		vec2 c1 = mix(P, t1 + vec2(0.5), soft);\n"\
 	"		if ((w.x <= 0.0 || w.x >= 1.0) && (w.y <= 0.0 || w.y >= 1.0)) {\n"\
 	"			// one texel: as the nearest\n"\
-	"			vec2 C = samplePSX(mix(t0, t1, w) + vec2(0.5));\n"\
+	"			vec2 C = samplePSX(mix(c0, c1, w));\n"\
 	"			if (C.r + C.g == 0.0) { discard; }\n"\
 	"			vec4 n = lut(C);\n"\
 	"			n.w = blendKind < 1.5 ? 1.0 : 1.0 - n.w;\n"\
 	"			return n;\n"\
 	"		}\n"\
 	"		vec4 sum = vec4(0.0);\n"\
-	"		sharpTexel(t0, (1.0 - w.x) * (1.0 - w.y), sum);\n"\
-	"		sharpTexel(vec2(t1.x, t0.y), w.x * (1.0 - w.y), sum);\n"\
-	"		sharpTexel(vec2(t0.x, t1.y), (1.0 - w.x) * w.y, sum);\n"\
-	"		sharpTexel(t1, w.x * w.y, sum);\n"\
+	"		sharpTexel(c0, (1.0 - w.x) * (1.0 - w.y), sum);\n"\
+	"		sharpTexel(vec2(c1.x, c0.y), w.x * (1.0 - w.y), sum);\n"\
+	"		sharpTexel(vec2(c0.x, c1.y), (1.0 - w.x) * w.y, sum);\n"\
+	"		sharpTexel(c1, w.x * w.y, sum);\n"\
 	"		if (sum.w < 0.002) { discard; }\n"\
 	"		if (blendKind < 2.5) sum.rgb /= sum.w;\n"\
 	"		return sum;\n"\
@@ -882,6 +896,7 @@ GLint u_texelSizeLoc;
 	"	}\n"\
 	GPU_AVERAGED_SAMPLE\
 	"	uniform float blendKind;\n"\
+	"	uniform vec2 sharpAxes;\n"\
 	GPU_SHARP_SAMPLE\
 	"	uniform int bilinearFilter;\n"\
 	"	void main() {\n"\
@@ -1900,6 +1915,7 @@ void GR_CompilePSXShader(PSXGPU_Shader* sh, const char* source)
 #if USE_OPENGL
 	sh->bilinearFilterLoc = glGetUniformLocation(sh->shader, "bilinearFilter");
 	sh->blendKindLoc = glGetUniformLocation(sh->shader, "blendKind");
+	sh->sharpAxesLoc = glGetUniformLocation(sh->shader, "sharpAxes");
 	sh->ditherLoc = glGetUniformLocation(sh->shader, "ditherOn");
 	sh->projectionLoc = glGetUniformLocation(sh->shader, "Projection");
 	sh->meshNearLoc = glGetUniformLocation(sh->shader, "MeshNear");
@@ -2945,8 +2961,9 @@ void GR_SetMeshShade(const void* shade)
 #endif
 }
 
-// 2D primitives' sharp textures (PsyX_SetSharp2D): whether there are any, and how the split drawn next
-// is blended, for the shader GR_SetTexture has chosen (GPU_SHARP_SAMPLE)
+// 2D primitives' sharp textures (PsyX_SetSharp2D): whether there are any; and how the split drawn next
+// is blended and whether the screen's scale, across and down, is far enough from whole for them (a
+// 20th), for the shader GR_SetTexture has chosen (GPU_SHARP_SAMPLE)
 int GR_Sharp2DAvailable(void)
 {
 	return SHARP_2D_AVAILABLE;
@@ -2960,6 +2977,11 @@ void GR_SetBlendKind(BlendMode blendMode)
 	if (!sh || sh->blendKindLoc == -1)
 		return;
 	glUniform1f(sh->blendKindLoc, blendMode == BM_NONE ? 0.0f : blendMode == BM_COVERAGE ? 1.0f : blendMode == BM_AVERAGE ? 2.0f : 3.0f);
+	if (sh->sharpAxesLoc != -1)
+	{
+		const float sx = g_screen ? g_screen->scaleX : 1.0f, sy = g_screen ? g_screen->scaleY : 1.0f;
+		glUniform2f(sh->sharpAxesLoc, fabsf(sx - floorf(sx + 0.5f)) >= 0.05f ? 1.0f : 0.0f, fabsf(sy - floorf(sy + 0.5f)) >= 0.05f ? 1.0f : 0.0f);
+	}
 #endif
 }
 

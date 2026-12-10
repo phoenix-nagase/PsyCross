@@ -1423,6 +1423,7 @@ void DrawSplit(const GPUDrawSplit& split)
 // the GTE projected (Subpixel_FindAll); drawn on screen, from VRAM. One that is not see-through is in a
 // split drawn by its fragments' shares (BM_COVERAGE), as a mesh's averaged texture is
 static bool g_sharp2D = false;
+static unsigned int g_sharp2DDrawn = 0;	// primitives made sharp since the start (PsyX_Sharp2DCount)
 
 extern "C" void PsyX_SetSharp2D(int on)
 {
@@ -1432,6 +1433,11 @@ extern "C" void PsyX_SetSharp2D(int on)
 extern "C" int PsyX_Sharp2DAvailable(void)
 {
 	return GR_Sharp2DAvailable();
+}
+
+extern "C" unsigned int PsyX_Sharp2DCount(void)
+{
+	return g_sharp2DDrawn;
 }
 
 static bool SharpActive()
@@ -1459,6 +1465,7 @@ static bool SharpQuad(const VERTTYPE* p0, const VERTTYPE* p1, const VERTTYPE* p2
 // u0 to u1 and v0 to v1, the last included
 static void MarkSharp(GrVertex* vertex, int u0, int v0, int u1, int v1)
 {
+	g_sharp2DDrawn++;
 	for (int i = 0; i < 4; i++)
 	{
 		vertex[i]._p1 = 5;
