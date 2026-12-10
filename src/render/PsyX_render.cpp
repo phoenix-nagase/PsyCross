@@ -725,6 +725,10 @@ GLint u_texelSizeLoc;
 	"	uniform vec3 MeshBack;\n"\
 	"	uniform vec4 MeshFog;\n"\
 	"	uniform vec3 MeshFogColour;\n"\
+	"	// what is past the fog's end is not drawn: said first, before the texture is looked up\n"\
+	"	void meshCut() {\n"\
+	"		if (v_shade > 1.5 && MeshFog.w > 0.5 && (1.0 / gl_FragCoord.w - MeshFog.x) * MeshFog.y >= 1.0) { discard; }\n"\
+	"	}\n"\
 	"	vec4 meshShade(vec4 texel) {\n"\
 	"		vec4 c = v_color;\n"\
 	"		if (v_shade > 0.5) {\n"\
@@ -735,9 +739,7 @@ GLint u_texelSizeLoc;
 	"				c.xyz = clamp(MeshBack + MeshLightColour * ir, 0.0, 1.0) * v_texcoord.z;\n"\
 	"			}\n"\
 	"			if (v_shade > 1.5) {\n"\
-	"				float k = (1.0 / gl_FragCoord.w - MeshFog.x) * MeshFog.y;\n"\
-	"				if (MeshFog.w > 0.5 && k >= 1.0) { discard; }\n"\
-	"				k = clamp(k, 0.0, 1.0);\n"\
+	"				float k = clamp((1.0 / gl_FragCoord.w - MeshFog.x) * MeshFog.y, 0.0, 1.0);\n"\
 	"				texel *= c;\n"\
 	"				texel.xyz = mix(texel.xyz, MeshFogColour, k + MeshFog.z * k * (1.0 - k));\n"\
 	"				return texel;\n"\
@@ -750,6 +752,7 @@ GLint u_texelSizeLoc;
 #	define GPU_MESH_SHADE_VARYINGS
 #	define GPU_MESH_SHADE_VERTEX
 #	define GPU_MESH_SHADE \
+	"	void meshCut() { }\n"\
 	"	vec4 meshShade(vec4 texel) { return texel * v_color; }\n"
 #endif
 
@@ -813,6 +816,7 @@ GLint u_texelSizeLoc;
 	GPU_AVERAGED_SAMPLE\
 	"	uniform int bilinearFilter;\n"\
 	"	void main() {\n"\
+	"		meshCut();\n"\
 	"		vec4 color = (v_average > 0.5) ? averagedTextureSample(v_texcoord.xy) : (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
 	"		fragColor = dither(meshShade(color));\n"\
 	GPU_MESH_DEPTH\
@@ -836,6 +840,7 @@ const char* gpu_shader_32_rgba =
 	"	uniform sampler2D s_texture;\n"\
 	"	uniform vec2 texelSize;\n"\
 	"	void main() {\n"\
+	"		meshCut();\n"\
 	"		vec2 tc = v_texcoord.xy * texelSize + texelSize * 0.5;\n"\
 	"		vec4 color = texture2D(s_texture, tc);\n"\
 	"		fragColor = dither(meshShade(color));\n"\
