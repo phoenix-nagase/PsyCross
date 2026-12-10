@@ -66,6 +66,12 @@ extern int							g_cfg_pgxpTextureCorrection;
 extern GameDebugKeysHandlerFunc		g_dbg_gameDebugKeys;
 extern GameDebugMouseHandlerFunc	g_dbg_gameDebugMouse;
 
+/* PsyCross's own debug keys (F3 filtering, F4 the keyboard's controller, F5 and F6 PGXP's flags, F12 a
+   screenshot, Backspace the swap interval off while held, and F1, F2 and F10 in a _DEBUG build): 1, the
+   default, they act; 0, they do nothing, for a game's release build. g_dbg_gameDebugKeys is given
+   every key either way */
+extern int							g_dbg_keys;
+
 /* The game's own window over the picture (a settings menu, a note): the event hook is given each of
    SDL's events (an SDL_Event*) as it is read, before PsyCross handles it, and returns 1 to keep a
    key, a mouse or a text event from PsyCross and the debug keys (quitting and the window's events

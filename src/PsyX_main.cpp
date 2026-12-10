@@ -56,6 +56,7 @@ GameOnTextInputHandler		g_cfg_gameOnTextInput = NULL;
 
 GameDebugKeysHandlerFunc	g_dbg_gameDebugKeys = NULL;
 GameDebugMouseHandlerFunc	g_dbg_gameDebugMouse = NULL;
+int							g_dbg_keys = 1;
 PsyXEventHookFunc			g_cfg_eventHook = NULL;
 PsyXOverlayFunc				g_cfg_overlay = NULL;
 int							g_dbg_polygonSelected = 0;
@@ -1008,6 +1009,10 @@ void PsyX_Sys_DoDebugKeys(int nKey, char down)
 {
 	if (g_dbg_gameDebugKeys)
 		g_dbg_gameDebugKeys(nKey, down);
+
+	// PsyCross's own keys, unless the game turned them off (g_dbg_keys)
+	if (!g_dbg_keys)
+		return;
 
 #if 1 //def _DEBUG
 	if (nKey == SDL_SCANCODE_BACKSPACE)
