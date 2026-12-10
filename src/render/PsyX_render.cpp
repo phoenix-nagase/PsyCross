@@ -620,7 +620,7 @@ GLint u_texelSizeLoc;
 
 // A mesh's averaged texture (PsyX_Mesh_SetAverage): where a pixel covers more than a texel either way
 // (by how far the place in the texture moves from this pixel to the next across and down), the mean of
-// the texels at up to 16 places along each, 64 in all, spread over the pixel's part of the texture and
+// the texels at two places a texel along each, up to 16 and 64 in all, spread over the pixel's part of the texture and
 // none from outside v_rect, each through its palette; a texel the console does not draw has no part in
 // the colour, and the fragment's share (its alpha, for BM_COVERAGE) is that of the texels drawn. A
 // pixel no larger than a texel is the filtered or the nearest texel, whole. Needs the derivatives
@@ -629,8 +629,10 @@ GLint u_texelSizeLoc;
 	"	vec4 averagedTextureSample(vec2 P) {\n"\
 	"		vec2 dx = dFdx(P);\n"\
 	"		vec2 dy = dFdy(P);\n"\
-	"		float nx = clamp(ceil(length(dx) - 0.001), 1.0, 16.0);\n"\
-	"		float ny = clamp(ceil(length(dy) - 0.001), 1.0, 16.0);\n"\
+	"		float lx = length(dx);\n"\
+	"		float ly = length(dy);\n"\
+	"		float nx = lx <= 1.001 ? 1.0 : min(ceil(2.0 * lx), 16.0);\n"\
+	"		float ny = ly <= 1.001 ? 1.0 : min(ceil(2.0 * ly), 16.0);\n"\
 	"		if (nx * ny <= 1.0) {\n"\
 	"			vec4 t = (v_filter > 0.5) ? filteredTextureSample(P) : nearestTextureSample(P);\n"\
 	"			t.w = 1.0;\n"\
