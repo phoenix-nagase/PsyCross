@@ -47,6 +47,9 @@ static float g_meshH = 0.0f, g_meshOfx = 0.0f, g_meshOfy = 0.0f;	// PsyX_Mesh_Se
 
 float g_meshNear = 1.0f;
 int g_meshFilter = 0;
+int g_meshAverage = 0;
+static int g_meshDepth = 0;					// PsyX_Mesh_Depth: the mode and the part nearer of what is added
+static float g_meshNearer = 0.0f;
 static int g_meshRectOn = 0;				// PsyX_Mesh_Rect: the polygons added are filtered within g_meshRect
 static unsigned char g_meshRect[4];
 unsigned int g_meshesDrawn = 0, g_meshPolygonsDrawn = 0, g_meshPolygonsDropped = 0;
@@ -66,6 +69,17 @@ extern "C" void PsyX_Mesh_SetNear(float z)
 extern "C" void PsyX_Mesh_SetFilter(int on)
 {
 	g_meshFilter = on != 0;
+}
+
+extern "C" void PsyX_Mesh_SetAverage(int on)
+{
+	g_meshAverage = on != 0;
+}
+
+extern "C" void PsyX_Mesh_Depth(int mode, float nearer)
+{
+	g_meshDepth = mode == PSYX_MESH_DEPTH_WRITTEN || mode == PSYX_MESH_DEPTH_TESTED ? mode : PSYX_MESH_DEPTH_NONE;
+	g_meshNearer = nearer > 0.0f ? (nearer < 0.5f ? nearer : 0.5f) : 0.0f;
 }
 
 extern "C" void PsyX_Mesh_Rect(const unsigned char* u0v0u1v1)
@@ -150,7 +164,8 @@ extern "C" void PsyX_Mesh_Add(int code, int tpage, int clut, const PsyX_MeshVert
 	m.tpage = (unsigned short)tpage;
 	m.clut = (unsigned short)clut;
 	m.rect = (unsigned char)g_meshRectOn;
-	m.pad = 0;
+	m.depth = (unsigned char)g_meshDepth;
+	m.nearer = g_meshNearer;
 	memcpy(m.rect_uv, g_meshRect, sizeof(m.rect_uv));
 	m.width = 0.0f;
 	for (int i = 0; i < m.count; i++)
@@ -169,7 +184,8 @@ static void MeshAddFlat(int code, int count, const PsyX_MeshVertex* v, float wid
 	m.tpage = 0;
 	m.clut = 0;
 	m.rect = 0;
-	m.pad = 0;
+	m.depth = (unsigned char)g_meshDepth;
+	m.nearer = g_meshNearer;
 	m.width = width > 0.0f ? width : 1.0f;
 	for (int i = 0; i < count; i++)
 		m.v[i] = v[i];

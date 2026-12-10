@@ -127,6 +127,7 @@ typedef struct
 #elif USE_SUBPIXEL_VERTICES
 	float		x, y, page, clut;
 	float		w;			// the vertex's depth for textures in perspective, 0 for none
+	float		depth;		// a depth-tested mesh's (PsyX_Mesh_Depth): what its depth is times (a polygon's), or its depth (a line's, a point's)
 #else
 	short		x, y, page, clut;
 #endif
@@ -134,7 +135,7 @@ typedef struct
 	u_char		u, v, bright, dither;
 	u_char		r, g, b, a;
 
-	char		tcx, tcy, _p0, _p1;	// _p1: 1 a mesh's vertex (homogeneous), 2 one whose texture is filtered
+	char		tcx, tcy, _p0, _p1;	// _p1: 1 a mesh's vertex (homogeneous), 2 one whose texture is filtered, 3 averaged, 4 both
 
 	u_char		fu0, fv0, fu1, fv1;	// a filtered mesh's polygon: the texture's rectangle it is filtered within
 } GrVertex;
@@ -156,7 +157,8 @@ typedef enum
 	BM_AVERAGE,
 	BM_ADD,
 	BM_SUBTRACT,
-	BM_ADD_QUATER_SOURCE
+	BM_ADD_QUATER_SOURCE,
+	BM_COVERAGE		// not see-through: a pixel drawn by the share its fragment says (a mesh's averaged texture)
 } BlendMode;
 
 typedef enum
@@ -207,6 +209,9 @@ extern void			GR_SetBlendMode(BlendMode blendMode);
 extern void			GR_SetPolygonOffset(float ofs);
 extern void			GR_SetStencilMode(int drawPrim);
 extern void			GR_EnableDepth(int enable);
+extern int			GR_MeshDepthAvailable(void);	// whether a fragment can write its depth (PsyX_Mesh_Depth)
+extern void			GR_SetMeshDepth(int mode);		// 0 not tested; 1 tested and written; 2 tested
+extern void			GR_ClearMeshDepth(void);
 extern void			GR_SetScissorState(int enable);
 extern void			GR_SetOffscreenState(const RECT16* offscreenRect, int enable);
 extern void			GR_SetupClipMode(const RECT16* clipRect, int enable);

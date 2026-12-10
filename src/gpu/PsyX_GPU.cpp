@@ -1,3 +1,4 @@
+#include <vector>
 #include "PsyX_GPU.h"
 
 #include "PsyX/PsyX_public.h"
@@ -56,6 +57,7 @@ struct GPUDrawSplit
 	TextureID		textureId;
 
 	int				drawPrimMode;
+	int				depthMode;		// a run of depth-tested meshes: PSYX_MESH_DEPTH_WRITTEN or _TESTED; 0 for all else
 	bool			areaAnchored;	// its drawing area moved with anchored packets (g_areaAnchored)
 
 	u_short			startVertex;
@@ -78,6 +80,7 @@ void ClearSplits()
 	g_vertexIndex = 0;
 	g_splitIndex = 0;
 	g_splits[0].texFormat = TF_NONE;
+	g_splits[0].depthMode = 0;
 }
 
 // Is the drawing environment's area on the screen?
@@ -1237,12 +1240,19 @@ void TriangulateQuad()
 
 //------------------------------------------------------------------------------------------------------------------------
 
+// What the split of a mesh's polygon being added has that no other does (ProcessMesh sets them for
+// its polygon and clears them after): its depth test, and its pixels drawn by the fragment's share
+static int g_splitDepth = 0;
+static bool g_splitCoverage = false;
+// The depths are to be cleared before the first depth-tested split drawn: a table has been parsed since
+static bool g_meshDepthFresh = false;
+
 static void AddSplit(bool semiTrans, bool textured)
 {
 	int tpage = activeDrawEnv.tpage;
 	GPUDrawSplit& curSplit = g_splits[g_splitIndex];
 
-	BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(tpage) : BM_NONE;
+	BlendMode blendMode = semiTrans ? GET_TPAGE_BLEND(tpage) : g_splitCoverage ? BM_COVERAGE : BM_NONE;
 	TexFormat texFormat = GET_TPAGE_FORMAT(tpage);
 	TextureID textureId = textured ? g_vramTexture : g_whiteTexture;
 
@@ -1258,6 +1268,7 @@ static void AddSplit(bool semiTrans, bool textured)
 		curSplit.texFormat == texFormat &&
 		curSplit.textureId == textureId &&
 		curSplit.drawPrimMode == g_DrawPrimMode &&
+		curSplit.depthMode == g_splitDepth &&
 		curSplit.drawenv.clip.x == activeDrawEnv.clip.x &&
 		curSplit.drawenv.clip.y == activeDrawEnv.clip.y &&
 		curSplit.drawenv.clip.w == activeDrawEnv.clip.w &&
@@ -1282,6 +1293,7 @@ static void AddSplit(bool semiTrans, bool textured)
 	split.texFormat = texFormat;
 	split.textureId = textureId;
 	split.drawPrimMode = g_DrawPrimMode;
+	split.depthMode = g_splitDepth;
 	split.areaAnchored = g_areaAnchored != 0;
 	split.drawenv = activeDrawEnv;
 	split.dispenv = activeDispEnv;
@@ -1311,6 +1323,14 @@ void DrawSplit(const GPUDrawSplit& split)
 	GR_SetOffscreenState(&split.drawenv.clip, !drawOnScreen);
 
 	GR_SetBlendMode(split.blendMode);
+
+	// depth-tested meshes (PsyX_Mesh_Depth): among themselves, the table's alone
+	if (split.depthMode && g_meshDepthFresh)
+	{
+		GR_ClearMeshDepth();
+		g_meshDepthFresh = false;
+	}
+	GR_SetMeshDepth(split.depthMode);
 
 	GR_DrawTriangles(split.startVertex, split.numVerts / 3);
 
@@ -1359,6 +1379,7 @@ void DrawAllSplits()
 
 	for (int i = 1; i <= g_splitIndex; i++)
 		DrawSplit(g_splits[i]);
+	GR_SetMeshDepth(0);
 
 	ClearSplits();
 }
@@ -1366,6 +1387,7 @@ void DrawAllSplits()
 // forward declarations
 int ParsePrimitive(P_TAG* polyTag);
 static int ProcessDrawEnvCode(const u_int code);
+static void FlushDeferredMeshes();
 
 void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 {
@@ -1374,6 +1396,8 @@ void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 
 	// setup single primitive flag (needed for AddSplits)
 	g_DrawPrimMode = singlePrimitive;
+	if (!singlePrimitive)
+		g_meshDepthFresh = true;
 
 	if (singlePrimitive)
 	{
@@ -1383,6 +1407,7 @@ void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 		polyTag->pgxp_index = 0xFFFF;
 #endif
 		ParsePrimitive(polyTag);
+		FlushDeferredMeshes();
 
 		GPUDrawSplit& lastSplit = g_splits[g_splitIndex];
 		lastSplit.numVerts = g_vertexIndex - lastSplit.startVertex;
@@ -1421,6 +1446,10 @@ void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 					const u_int code = reinterpret_cast<u_int*>(currentPacket)[1];
 					const int words = (endPacket - currentPacket) / sizeof(u_int) - 1;
 
+					// a packet that is not a mesh: the see-through meshes held back are drawn first
+					if (code != 0 && (code >> 24) != 0xB3)
+						FlushDeferredMeshes();
+
 					if (code == 0)
 						primLength = 1;
 					else if ((code >> 24) == 0xA0)
@@ -1452,6 +1481,9 @@ void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 					eprinterr("did not output valid primitive or ptag length is not valid (diff=%d)\n", endPacket-currentPacket);
 				}
 			}
+
+			if (isendprim(basePacket))
+				FlushDeferredMeshes();
 
 			GPUDrawSplit& lastSplit = g_splits[g_splitIndex];
 			lastSplit.numVerts = g_vertexIndex - lastSplit.startVertex;
@@ -2244,7 +2276,10 @@ static int ProcessMeshFlat(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& 
 		p[i][1] = cy + e[i][1] * h / e[i][2];
 	}
 
+	const int depthMode = GR_MeshDepthAvailable() ? m.depth : 0;
+	g_splitDepth = depthMode;
 	AddSplit(semiTrans, false);
+	g_splitDepth = 0;
 
 	// the quad's corners round it: the first end's two, then the second's (MakeLineArray)
 	GrVertex* vertex = &g_vertexBuffer[g_vertexIndex];
@@ -2274,6 +2309,8 @@ static int ProcessMeshFlat(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& 
 	for (int i = 0; i < 4; i++)
 	{
 		const float* c = col[(i == 0 || i == 3) ? a : b];
+		// its depth, for the test: the end's own (not homogeneous: PsyX_Mesh_Depth)
+		vertex[i].depth = e[(i == 0 || i == 3) ? a : b][2] * (1.0f - m.nearer);
 		vertex[i]._p0 = 1;	// projected
 		vertex[i].bright = 1;
 		vertex[i].dither = gouraud;
@@ -2294,6 +2331,180 @@ static int ProcessMeshFlat(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& 
 // it is now, as a console's polygon would be: the same offset, anchor and moved set (DrawEnvOffset),
 // the same splits by texture page and blending. The place on the screen is the GTE's projection of
 // the vertex without its rounding: the centre plus the point times the screen distance over the depth
+// A polygon of a mesh into the stream of vertices; 0 when the scene's buffer is full
+static int EmitMeshPolygon(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& m, float cx, float cy)
+{
+	const int count = m.count;
+	const float h = mesh.h;
+	const bool textured = (m.code & 0x04) != 0;
+	const bool semiTrans = (m.code & 0x02) != 0;
+	const bool gouraud = (m.code & 0x10) != 0;
+	const bool lit = !textured || (m.code & 0x01) == 0;	// no texture: the raw bit is ignored
+
+	if (g_vertexIndex + 6 > MAX_VERTEX_BUFFER_SIZE)
+		return 0;
+
+	if (textured)
+		activeDrawEnv.tpage = m.tpage;
+	// averaged where it is drawn smaller (PsyX_Mesh_SetAverage): one that is not see-through, its
+	// pixels drawn by their fragments' share
+	const bool averaged = textured && !semiTrans && g_meshAverage;
+	const int depthMode = GR_MeshDepthAvailable() ? m.depth : 0;
+	g_splitDepth = depthMode;
+	g_splitCoverage = averaged;
+	AddSplit(semiTrans, textured);
+	g_splitDepth = 0;
+	g_splitCoverage = false;
+
+	// the corners as the console's polygons are made (MakeVertexQuad): 0 1 3 2, then triangulated
+	static const int quadOrder[4] = { 0, 1, 3, 2 };
+	GrVertex* vertex = &g_vertexBuffer[g_vertexIndex];
+	const unsigned char dither = textured ? (GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd) : gouraud;
+	memset(vertex, 0, sizeof(GrVertex) * count);
+
+	// filtered (PsyX_Mesh_SetFilter), the texture's rectangle no texel is taken from outside of:
+	// the one given (PsyX_Mesh_Rect), or the corners' own, less the last column and row when it
+	// has more than one (a polygon whose corners are at 0 and 64 draws the texels 0 to 63, the
+	// last only at its very edge; the next texture begins at 64)
+	const bool filtered = textured && g_meshFilter;
+	unsigned char rect[4] = { 255, 255, 0, 0 };
+	if ((filtered || averaged) && m.rect)
+		memcpy(rect, m.rect_uv, sizeof(rect));
+	else if (filtered || averaged)
+	{
+		for (int i = 0; i < count; i++)
+		{
+			const PsyX_MeshVertex& s = m.v[i];
+			if (rect[0] > s.u) rect[0] = s.u;
+			if (rect[1] > s.v) rect[1] = s.v;
+			if (rect[2] < s.u) rect[2] = s.u;
+			if (rect[3] < s.v) rect[3] = s.v;
+		}
+		if (rect[2] > rect[0]) rect[2]--;
+		if (rect[3] > rect[1]) rect[3]--;
+	}
+
+	for (int i = 0; i < count; i++)
+	{
+		const PsyX_MeshVertex& s = m.v[count == 4 ? quadOrder[i] : i];
+		const PsyX_MeshVertex& c = gouraud ? s : m.v[0];
+		GrVertex& v = vertex[i];
+		v.x = s.x * h + cx * s.z;
+		v.y = s.y * h + cy * s.z;
+		v.w = s.z;
+		v._p0 = 1;	// projected
+		v._p1 = 1 + (filtered ? 1 : 0) + (averaged ? 2 : 0);	// homogeneous; its texture filtered, averaged
+		v.depth = 1.0f - m.nearer;
+		if (textured)
+		{
+			v.u = s.u;
+			v.v = s.v;
+			v.page = m.tpage;
+			v.clut = m.clut;
+			v.bright = 2;
+			if (filtered || averaged)
+			{
+				v.fu0 = rect[0];
+				v.fv0 = rect[1];
+				v.fu1 = rect[2];
+				v.fv1 = rect[3];
+			}
+		}
+		else
+			v.bright = 1;
+		v.dither = dither;
+		if (lit)
+		{
+			v.r = c.r;
+			v.g = c.g;
+			v.b = c.b;
+		}
+		else
+			v.r = v.g = v.b = 128;
+		v.a = 255;
+	}
+
+	if (g_traceOn)
+	{
+		// where the corners fall on the screen, as the console's polygons' are written. One the
+		// near plane cuts off, behind the camera too, is written where the line through it and
+		// the camera meets the screen's plane, with its own depth (negative behind): the place
+		// times the depth, and the depth, still run evenly along the polygon's edges and across
+		// it, so what follows the trace finds where the part that is drawn falls
+		GrVertex corner[4];
+		unsigned long long id[4];
+		for (int i = 0; i < count; i++)
+		{
+			const PsyX_MeshVertex& s = m.v[count == 4 ? quadOrder[i] : i];
+			const float z = s.z > 0.001f || s.z < -0.001f ? s.z : (s.z < 0.0f ? -0.001f : 0.001f);
+			corner[i].x = cx + s.x * h / z;
+			corner[i].y = cy + s.y * h / z;
+			corner[i].w = z;
+			corner[i].u = textured ? s.u : 0;
+			corner[i].v = textured ? s.v : 0;
+			corner[i].page = textured ? m.tpage : 0;
+			corner[i].clut = textured ? m.clut : 0;
+			id[i] = mesh.object ? (mesh.object | s.n) : 0;
+		}
+		Trace_Begin(polyTag);
+		Trace_Corners(corner, id, count);
+		// an untextured one's too, all 0: the corners' depths are written with them
+		Trace_Texcoords(corner, count);
+		Trace_EndPolygon(m.code, textured ? ((unsigned int)m.v[0].u | (unsigned int)m.v[0].v << 8 | (unsigned int)m.clut << 16) ^
+			(unsigned int)m.tpage << 16 : 0u);
+		Trace_Begin(polyTag);
+	}
+
+	if (count == 4)
+	{
+		TriangulateQuad();
+		g_vertexIndex += 6;
+	}
+	else
+		g_vertexIndex += 3;
+
+	g_meshPolygonsDrawn++;
+	g_subpixelTotal += count;
+	g_subpixelExact += count;
+	g_subpixelPolygons++;
+	g_subpixelPerspectivePolygons++;
+	return 1;
+}
+
+// The see-through depth-tested polygons, lines and points held back (PSYX_MESH_DEPTH_TESTED): drawn
+// after the meshes that follow them, when a packet that is not a mesh comes or the table ends
+struct DeferredMesh
+{
+	P_TAG*				polyTag;
+	Mesh				mesh;
+	const MeshPolygon*	polygon;
+	float				cx, cy;
+	int					tpage;		// the drawing environment's when it was held back: an untextured one blends by it
+};
+static std::vector<DeferredMesh> g_meshDeferred;
+
+static void FlushDeferredMeshes()
+{
+	if (g_meshDeferred.empty())
+		return;
+
+	const int tpage = activeDrawEnv.tpage;
+	for (size_t i = 0; i < g_meshDeferred.size(); i++)
+	{
+		const DeferredMesh& d = g_meshDeferred[i];
+		activeDrawEnv.tpage = d.tpage;
+		const int drawn = d.polygon->count < 3 ? ProcessMeshFlat(d.polyTag, d.mesh, *d.polygon, d.cx, d.cy)
+			: EmitMeshPolygon(d.polyTag, d.mesh, *d.polygon, d.cx, d.cy);
+		if (!drawn)
+		{
+			g_meshPolygonsDropped += (unsigned int)(g_meshDeferred.size() - i);
+			break;
+		}
+	}
+	g_meshDeferred.clear();
+	activeDrawEnv.tpage = tpage;
+}
+
 static int ProcessMesh(P_TAG* polyTag)
 {
 #if USE_SUBPIXEL_VERTICES
@@ -2308,148 +2519,23 @@ static int ProcessMesh(P_TAG* polyTag)
 	float ofsX, ofsY;
 	DrawEnvOffset(ofsX, ofsY);
 	const float cx = mesh.ofx + ofsX, cy = mesh.ofy + ofsY;
-	const float h = mesh.h;
 
 	g_meshesDrawn++;
+	const bool depths = GR_MeshDepthAvailable() != 0;
 	for (unsigned int k = 0; k < mesh.count; k++)
 	{
 		const MeshPolygon& m = mesh.polygons[k];
-		const int count = m.count;
-		if (count < 3)
+		if (depths && m.depth == PSYX_MESH_DEPTH_TESTED)
 		{
-			if (!ProcessMeshFlat(polyTag, mesh, m, cx, cy))
-			{
-				g_meshPolygonsDropped += mesh.count - k;
-				break;
-			}
+			DeferredMesh d = { polyTag, mesh, &m, cx, cy, activeDrawEnv.tpage };
+			g_meshDeferred.push_back(d);
 			continue;
 		}
-		const bool textured = (m.code & 0x04) != 0;
-		const bool semiTrans = (m.code & 0x02) != 0;
-		const bool gouraud = (m.code & 0x10) != 0;
-		const bool lit = !textured || (m.code & 0x01) == 0;	// no texture: the raw bit is ignored
-
-		if (g_vertexIndex + 6 > MAX_VERTEX_BUFFER_SIZE)
+		if (!(m.count < 3 ? ProcessMeshFlat(polyTag, mesh, m, cx, cy) : EmitMeshPolygon(polyTag, mesh, m, cx, cy)))
 		{
 			g_meshPolygonsDropped += mesh.count - k;
 			break;
 		}
-
-		if (textured)
-			activeDrawEnv.tpage = m.tpage;
-		AddSplit(semiTrans, textured);
-
-		// the corners as the console's polygons are made (MakeVertexQuad): 0 1 3 2, then triangulated
-		static const int quadOrder[4] = { 0, 1, 3, 2 };
-		GrVertex* vertex = &g_vertexBuffer[g_vertexIndex];
-		const unsigned char dither = textured ? (GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd) : gouraud;
-		memset(vertex, 0, sizeof(GrVertex) * count);
-
-		// filtered (PsyX_Mesh_SetFilter), the texture's rectangle no texel is taken from outside of:
-		// the one given (PsyX_Mesh_Rect), or the corners' own, less the last column and row when it
-		// has more than one (a polygon whose corners are at 0 and 64 draws the texels 0 to 63, the
-		// last only at its very edge; the next texture begins at 64)
-		const bool filtered = textured && g_meshFilter;
-		unsigned char rect[4] = { 255, 255, 0, 0 };
-		if (filtered && m.rect)
-			memcpy(rect, m.rect_uv, sizeof(rect));
-		else if (filtered)
-		{
-			for (int i = 0; i < count; i++)
-			{
-				const PsyX_MeshVertex& s = m.v[i];
-				if (rect[0] > s.u) rect[0] = s.u;
-				if (rect[1] > s.v) rect[1] = s.v;
-				if (rect[2] < s.u) rect[2] = s.u;
-				if (rect[3] < s.v) rect[3] = s.v;
-			}
-			if (rect[2] > rect[0]) rect[2]--;
-			if (rect[3] > rect[1]) rect[3]--;
-		}
-
-		for (int i = 0; i < count; i++)
-		{
-			const PsyX_MeshVertex& s = m.v[count == 4 ? quadOrder[i] : i];
-			const PsyX_MeshVertex& c = gouraud ? s : m.v[0];
-			GrVertex& v = vertex[i];
-			v.x = s.x * h + cx * s.z;
-			v.y = s.y * h + cy * s.z;
-			v.w = s.z;
-			v._p0 = 1;	// projected
-			v._p1 = filtered ? 2 : 1;	// homogeneous; its texture filtered
-			if (textured)
-			{
-				v.u = s.u;
-				v.v = s.v;
-				v.page = m.tpage;
-				v.clut = m.clut;
-				v.bright = 2;
-				if (filtered)
-				{
-					v.fu0 = rect[0];
-					v.fv0 = rect[1];
-					v.fu1 = rect[2];
-					v.fv1 = rect[3];
-				}
-			}
-			else
-				v.bright = 1;
-			v.dither = dither;
-			if (lit)
-			{
-				v.r = c.r;
-				v.g = c.g;
-				v.b = c.b;
-			}
-			else
-				v.r = v.g = v.b = 128;
-			v.a = 255;
-		}
-
-		if (g_traceOn)
-		{
-			// where the corners fall on the screen, as the console's polygons' are written. One the
-			// near plane cuts off, behind the camera too, is written where the line through it and
-			// the camera meets the screen's plane, with its own depth (negative behind): the place
-			// times the depth, and the depth, still run evenly along the polygon's edges and across
-			// it, so what follows the trace finds where the part that is drawn falls
-			GrVertex corner[4];
-			unsigned long long id[4];
-			for (int i = 0; i < count; i++)
-			{
-				const PsyX_MeshVertex& s = m.v[count == 4 ? quadOrder[i] : i];
-				const float z = s.z > 0.001f || s.z < -0.001f ? s.z : (s.z < 0.0f ? -0.001f : 0.001f);
-				corner[i].x = cx + s.x * h / z;
-				corner[i].y = cy + s.y * h / z;
-				corner[i].w = z;
-				corner[i].u = textured ? s.u : 0;
-				corner[i].v = textured ? s.v : 0;
-				corner[i].page = textured ? m.tpage : 0;
-				corner[i].clut = textured ? m.clut : 0;
-				id[i] = mesh.object ? (mesh.object | s.n) : 0;
-			}
-			Trace_Begin(polyTag);
-			Trace_Corners(corner, id, count);
-			// an untextured one's too, all 0: the corners' depths are written with them
-			Trace_Texcoords(corner, count);
-			Trace_EndPolygon(m.code, textured ? ((unsigned int)m.v[0].u | (unsigned int)m.v[0].v << 8 | (unsigned int)m.clut << 16) ^
-				(unsigned int)m.tpage << 16 : 0u);
-			Trace_Begin(polyTag);
-		}
-
-		if (count == 4)
-		{
-			TriangulateQuad();
-			g_vertexIndex += 6;
-		}
-		else
-			g_vertexIndex += 3;
-
-		g_meshPolygonsDrawn++;
-		g_subpixelTotal += count;
-		g_subpixelExact += count;
-		g_subpixelPolygons++;
-		g_subpixelPerspectivePolygons++;
 	}
 #else
 	(void)polyTag;

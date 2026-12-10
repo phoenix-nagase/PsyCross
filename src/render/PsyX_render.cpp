@@ -618,6 +618,60 @@ GLint u_texelSizeLoc;
 
 #endif
 
+// A mesh's averaged texture (PsyX_Mesh_SetAverage): where a pixel covers more than a texel either way
+// (by how far the place in the texture moves from this pixel to the next across and down), the mean of
+// the texels at up to 16 places along each, 64 in all, spread over the pixel's part of the texture and
+// none from outside v_rect, each through its palette; a texel the console does not draw has no part in
+// the colour, and the fragment's share (its alpha, for BM_COVERAGE) is that of the texels drawn. A
+// pixel no larger than a texel is the filtered or the nearest texel, whole. Needs the derivatives
+#if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
+#	define GPU_AVERAGED_SAMPLE \
+	"	vec4 averagedTextureSample(vec2 P) {\n"\
+	"		vec2 dx = dFdx(P);\n"\
+	"		vec2 dy = dFdy(P);\n"\
+	"		float nx = clamp(ceil(length(dx) - 0.001), 1.0, 16.0);\n"\
+	"		float ny = clamp(ceil(length(dy) - 0.001), 1.0, 16.0);\n"\
+	"		if (nx * ny <= 1.0) {\n"\
+	"			vec4 t = (v_filter > 0.5) ? filteredTextureSample(P) : nearestTextureSample(P);\n"\
+	"			t.w = 1.0;\n"\
+	"			return t;\n"\
+	"		}\n"\
+	"		if (nx >= ny) nx = min(nx, max(4.0, floor(64.0 / ny))); else ny = min(ny, max(4.0, floor(64.0 / nx)));\n"\
+	"		vec2 lo = floor(v_rect.xy + 0.5);\n"\
+	"		vec2 hi = floor(v_rect.zw + 0.5);\n"\
+	"		vec4 sum = vec4(0.0);\n"\
+	"		float cover = 0.0;\n"\
+	"		for (int j = 0; j < 16; j++) {\n"\
+	"			if (float(j) >= ny) break;\n"\
+	"			for (int i = 0; i < 16; i++) {\n"\
+	"				if (float(i) >= nx) break;\n"\
+	"				vec2 Q = P + dx * ((float(i) + 0.5) / nx - 0.5) + dy * ((float(j) + 0.5) / ny - 0.5);\n"\
+	"				vec2 C = samplePSX(clamp(floor(Q), lo, hi));\n"\
+	"				float drawn = float(C.r + C.g > 0.0);\n"\
+	"				sum += lut(C) * drawn;\n"\
+	"				cover += drawn;\n"\
+	"			}\n"\
+	"		}\n"\
+	"		if (cover == 0.0) { discard; }\n"\
+	"		vec4 t = sum / cover;\n"\
+	"		t.w = cover / (nx * ny);\n"\
+	"		return t;\n"\
+	"	}\n"
+// A depth-tested mesh's fragment (PsyX_Mesh_Depth) writes its depth: the logarithm of the vertex's
+// depth (the reciprocal of gl_FragCoord.w, which runs evenly across the polygon on the screen) times
+// v_depth, 1 to 65536 units over the buffer's range, so that a step of a 24-bit buffer is the same
+// part of the depth, under a millionth, near and far. A line's or a point's vertices are not
+// homogeneous (gl_FragCoord.w is 1) and v_depth is the depth itself
+#	define GPU_MESH_DEPTH \
+	"		gl_FragDepth = clamp(log2(max(v_depth / gl_FragCoord.w, 1.0)) / 16.0, 0.0, 1.0);\n"
+#	define MESH_DEPTH_AVAILABLE 1
+#else
+#	define GPU_AVERAGED_SAMPLE \
+	"	vec4 averagedTextureSample(vec2 P) { vec4 t = nearestTextureSample(P); t.w = 1.0; return t; }\n"
+#	define GPU_MESH_DEPTH
+#	define MESH_DEPTH_AVAILABLE 0
+#endif
+
 #define GPU_FRAGMENT_SAMPLE_SHADER(bit) \
 	GPU_FETCH_VRAM_FUNC\
 	GPU_ARRAY_FUNC\
@@ -675,10 +729,12 @@ GLint u_texelSizeLoc;
 	"		t.w = 1.0 - t.w;\n"\
 	"		return t;\n"\
 	"	}\n"\
+	GPU_AVERAGED_SAMPLE\
 	"	uniform int bilinearFilter;\n"\
 	"	void main() {\n"\
-	"		vec4 color = (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
+	"		vec4 color = (v_average > 0.5) ? averagedTextureSample(v_texcoord.xy) : (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
 	"		fragColor = dither(color * v_color);\n"\
+	GPU_MESH_DEPTH\
 	"	}\n"
 	
 static const char* gpu_shader_common = R"(
@@ -688,6 +744,8 @@ static const char* gpu_shader_common = R"(
 	varying float v_z;
 	varying vec4 v_rect;	// a filtered mesh's polygon: its texture's rectangle, the same at each corner
 	varying float v_filter;	// 1 for one
+	varying float v_average;	// 1 for a mesh's polygon whose texture is averaged where it is drawn smaller
+	varying float v_depth;	// a depth-tested mesh's: what the vertex's depth is times, or a line's or a point's depth
 )";
 
 const char* gpu_shader_4 = GPU_FRAGMENT_SAMPLE_SHADER(4);
@@ -700,6 +758,7 @@ const char* gpu_shader_32_rgba =
 	"		vec2 tc = v_texcoord.xy * texelSize + texelSize * 0.5;\n"\
 	"		vec4 color = texture2D(s_texture, tc);\n"\
 	"		fragColor = dither(color * v_color);\n"\
+	GPU_MESH_DEPTH\
 	"	}\n";
 
 #if USE_PGXP
@@ -746,7 +805,9 @@ const char* gpu_shader_32_rgba =
 	"		v_texcoord = a_texcoord;\n"\
 	"		v_texcoord.xy += a_extra.xy * 0.5;\n"\
 	"		v_rect = a_rect;\n"\
-	"		v_filter = a_extra.w > 1.5 ? 1.0 : 0.0;\n"\
+	"		v_filter = ((a_extra.w > 1.5 && a_extra.w < 2.5) || a_extra.w > 3.5) ? 1.0 : 0.0;\n"\
+	"		v_average = a_extra.w > 2.5 ? 1.0 : 0.0;\n"\
+	"		v_depth = a_zw.y;\n"\
 	"		v_color = a_color;\n"\
 	"		v_color.xyz *= a_texcoord.z;\n"\
 	"		v_page_clut.x = fract(a_position.z / 16.0) * 1024.0;\n"\
@@ -2439,6 +2500,53 @@ void GR_EnableDepth(int enable)
 #endif
 }
 
+// The meshes' depth (PsyX_Mesh_Depth): a split of depth-tested meshes is drawn with the test, written
+// too or not; everything else without, as before, neither tested nor written. The depths are the
+// fragments' own (GPU_MESH_DEPTH), nearer the smaller
+static int g_PreviousMeshDepth = 0;
+
+int GR_MeshDepthAvailable(void)
+{
+	return MESH_DEPTH_AVAILABLE;
+}
+
+void GR_SetMeshDepth(int mode)
+{
+	if (g_PreviousMeshDepth == mode)
+		return;
+	g_PreviousMeshDepth = mode;
+
+#if USE_OPENGL && !USE_PGXP
+	if (mode)
+	{
+		glEnable(GL_DEPTH_TEST);
+		glDepthFunc(GL_LEQUAL);
+		glDepthMask(mode == 1 ? GL_TRUE : GL_FALSE);
+	}
+	else
+	{
+		glDisable(GL_DEPTH_TEST);
+		glDepthMask(GL_TRUE);
+	}
+#endif
+}
+
+// The depths cleared to the farthest, over the whole target: before a table's first depth-tested mesh
+void GR_ClearMeshDepth(void)
+{
+#if USE_OPENGL && !USE_PGXP
+	if (g_PreviousScissorState)
+		glDisable(GL_SCISSOR_TEST);
+	if (g_PreviousMeshDepth == 2)
+		glDepthMask(GL_TRUE);
+	glClear(GL_DEPTH_BUFFER_BIT);
+	if (g_PreviousMeshDepth == 2)
+		glDepthMask(GL_FALSE);
+	if (g_PreviousScissorState)
+		glEnable(GL_SCISSOR_TEST);
+#endif
+}
+
 void GR_SetStencilMode(int drawPrim)
 {
 	if (g_PreviousStencilMode == drawPrim)
@@ -2502,6 +2610,10 @@ void GR_SetBlendMode(BlendMode blendMode)
 	case BM_ADD_QUATER_SOURCE:
 		glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE); 
 		break;
+	case BM_COVERAGE:
+		// the fragment's share of the pixel; the target's alpha as an opaque pixel's
+		glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+		break;
 	}
 #endif
 
@@ -2559,7 +2671,7 @@ void GR_BindVertexBuffer()
 #else
 #if USE_SUBPIXEL_VERTICES
 	glVertexAttribPointer(a_position, 4, GL_FLOAT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, x));
-	glVertexAttribPointer(a_zw, 1, GL_FLOAT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, w));
+	glVertexAttribPointer(a_zw, 2, GL_FLOAT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, w));	// w, depth
 	glEnableVertexAttribArray(a_zw);
 #else
 	glVertexAttribPointer(a_position, 4, GL_SHORT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, x));

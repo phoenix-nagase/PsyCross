@@ -16,9 +16,10 @@ typedef struct
 	unsigned short	tpage;
 	unsigned short	clut;
 	unsigned char	rect;		// its texture is filtered within rect_uv (PsyX_Mesh_Rect), not its own corners'
-	unsigned char	pad;
+	unsigned char	depth;		// PsyX_Mesh_Depth's mode when it was added
 	unsigned char	rect_uv[4];	// the first and last columns and rows
 	float			width;		// a line's or a point's, in the console's pixels
+	float			nearer;		// PsyX_Mesh_Depth's: the part of its depth it is tested and written nearer by
 	PsyX_MeshVertex	v[4];
 } MeshPolygon;
 
@@ -45,6 +46,9 @@ extern float g_meshNear;
 
 // The meshes' textures filtered (PsyX_Mesh_SetFilter)
 extern int g_meshFilter;
+
+// The meshes' textures averaged where they are drawn smaller (PsyX_Mesh_SetAverage)
+extern int g_meshAverage;
 
 // Counted as they are drawn (PsyX_Mesh_Counts)
 extern unsigned int g_meshesDrawn, g_meshPolygonsDrawn, g_meshPolygonsDropped;

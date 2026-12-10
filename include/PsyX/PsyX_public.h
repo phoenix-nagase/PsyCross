@@ -281,9 +281,9 @@ extern void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total);
    would have projected it, without the rounding to a pixel, and the host's GPU clips the polygons
    at the screen's edges and at the near plane (a polygon with corners behind the camera is drawn as
    far as the plane, not dropped) and interpolates texture and colours in perspective. Nothing is
-   culled or sorted, and no depth is tested: the game leaves out what faces away and orders the
-   packets, as before, and a mesh covers what was drawn before it, the console's polygons and other
-   meshes, whatever their depths. Without USE_SUBPIXEL_VERTICES a mesh draws nothing.
+   culled or sorted, and no depth is tested unless asked for (PsyX_Mesh_Depth): the game leaves out
+   what faces away and orders the packets, as before, and a mesh covers what was drawn before it, the
+   console's polygons and other meshes, whatever their depths. Without USE_SUBPIXEL_VERTICES a mesh draws nothing.
 
    A mesh also takes what the console draws as lines and tiles at projected points (PsyX_Mesh_Line,
    PsyX_Mesh_Point): placed in 3D like the polygons, drawn flat at a set width.
@@ -353,6 +353,43 @@ extern void PsyX_Mesh_SetNear(float z);
    lies beside it in VRAM does not bleed in. Whether a texel is see-through (its top bit) is the
    nearest's. Polygons that are not meshes are as before */
 extern void PsyX_Mesh_SetFilter(int on);
+
+/* The meshes' textures averaged where they are drawn smaller than they are (1), or the console's
+   nearest texel there too (0, the default). A pixel of a mesh's textured polygon that covers more than
+   a texel, across or down (a far polygon, or one seen along its plane), is then the mean of the texels
+   it covers, each looked up in its palette first, taken at up to 16 places each way and 64 in all,
+   none from outside the polygon's rectangle in the texture (as PsyX_Mesh_SetFilter's); texels the
+   console does not draw (all zero) have no part in the colour, and the pixel is drawn by the share of
+   those that are drawn: a far texture of a few bright texels among undrawn ones is a faint even
+   sheen, where the nearest texel glitters from pixel to pixel and from frame to frame. A pixel no
+   larger than a texel is drawn as before. For polygons that are not see-through (without the code's
+   bit 2); needs the GPU's derivatives (OpenGL 3, OpenGL ES 3), else nothing changes */
+extern void PsyX_Mesh_SetAverage(int on);
+
+/* The depth test of the polygons, lines and points added to meshes from now on (until changed; it
+   is not reset when a mesh is begun). The console has no depths: a game orders its packets far to
+   near, and where two things overlap wrongly at one place of its table the nearer may be covered.
+     PSYX_MESH_DEPTH_NONE (the default): drawn over what was drawn before, as the console's.
+     PSYX_MESH_DEPTH_WRITTEN: a pixel is drawn where nothing nearer has been written, and its depth
+       written: for what is not see-through.
+     PSYX_MESH_DEPTH_TESTED: drawn where nothing nearer has been written, writing nothing: for what
+       is see-through. These are also held back and drawn, in their own order, after the meshes that
+       follow them in the table, up to the next packet that is not a mesh (or the table's end): what
+       is see-through is so drawn over all that is behind it, whatever the table's order.
+   Only meshes have depths. The console's packets are drawn as before, over what is there, and write
+   none (a HUD drawn after the scene covers it). The depths are cleared before the first depth-tested
+   mesh of each ordering table drawn, so a table's meshes are tested among themselves alone.
+   nearer is the part of its depth (0 to 0.5) by which what is added is tested, and written, nearer
+   than it is: 0 for a surface; a little for what lies on another and is drawn after it (a marking
+   on a wall, the later faces of a model that lie in one plane with earlier ones), so that the
+   table's order still decides between them: a depth is kept to under a millionth of itself
+   (a 24-bit buffer over the logarithm of 1 to 65536 units), so a few millionths more for each
+   layer are enough. Without the means (OpenGL 3 or OpenGL ES 3: a fragment writes its own depth)
+   every mode is PSYX_MESH_DEPTH_NONE */
+#define PSYX_MESH_DEPTH_NONE	0
+#define PSYX_MESH_DEPTH_WRITTEN	1
+#define PSYX_MESH_DEPTH_TESTED	2
+extern void PsyX_Mesh_Depth(int mode, float nearer);
 
 /* The rectangle of the texture the polygons added to the mesh from now on are filtered within
    (PsyX_Mesh_SetFilter): its first and last columns and rows, for polygons that are pieces of one
