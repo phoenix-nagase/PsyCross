@@ -203,6 +203,19 @@ extern void PsyX_SetDither(int on);
    time the target is made */
 extern int PsyX_SetScreenSamples(int samples);
 
+/* The GPU's time for each frame, for measuring what drawing costs: on, each scene's GL commands, from
+   its start (PsyX_BeginScene) to the end of its drawing, before the swap (PsyX_EndScene), are timed
+   by a timer query. Returns 1 where the GL has them (desktop GL), 0 elsewhere */
+extern int PsyX_FrameTimes_Enable(int on);
+
+/* The oldest frame's GPU time not yet given, in milliseconds, once the GL has it (a few frames
+   later, so as not to wait for it): 1 and *ms, or 0 while there is none */
+extern int PsyX_FrameTimes_Gpu(double* ms);
+
+/* The CPU time the calling thread has had since it started, in seconds (0 where the system does not
+   say) */
+extern double PsyX_ThreadSeconds(void);
+
 /* The columns the wide view adds on each side of the display now (0 without one): a game culls
    what it projects past -margin and width + margin */
 extern int PsyX_GetWideMargin(void);

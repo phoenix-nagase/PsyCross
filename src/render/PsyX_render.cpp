@@ -10,6 +10,7 @@
 
 #include <assert.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -460,9 +461,12 @@ void GR_UpdateSwapIntervalState(int swapInterval)
 #endif
 }
 
+static void GR_FrameTimeBegin();
+
 void GR_BeginScene()
 {
 	g_lastBoundTexture = 0;
+	GR_FrameTimeBegin();
 
 #if USE_OPENGL
 #ifdef RENDERER_OGLES
@@ -2456,6 +2460,97 @@ void GR_UpdateVRAM()
 	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VRAM_WIDTH, VRAM_HEIGHT, VRAM_FORMAT, GL_UNSIGNED_BYTE, vram);
 #endif
 
+#endif
+}
+
+// Frame times (PsyX_FrameTimes_Enable): a ring of timer queries, one begun at each scene's start and
+// ended before its swap (GR_FrameTimeEnd), read back once the GL has the result
+#if defined(RENDERER_OGL)
+#ifndef GL_TIME_ELAPSED
+#define GL_TIME_ELAPSED 0x88BF
+#endif
+#define FRAME_QUERIES 8
+static GLuint g_frameQueries[FRAME_QUERIES];
+static int g_frameQueryFirst;	// the oldest pending
+static int g_frameQueryPending;	// ended, not read
+static int g_frameQueryOpen;	// begun, not ended
+#endif
+static int g_frameTimesOn;
+
+extern "C" int PsyX_FrameTimes_Enable(int on)
+{
+#if defined(RENDERER_OGL)
+	if (on && !g_frameQueries[0])
+		glGenQueries(FRAME_QUERIES, g_frameQueries);
+	g_frameTimesOn = on;
+	return 1;
+#else
+	(void)on;
+	return 0;
+#endif
+}
+
+static void GR_FrameTimeBegin()
+{
+#if defined(RENDERER_OGL)
+	if (!g_frameTimesOn || g_frameQueryOpen || g_frameQueryPending == FRAME_QUERIES)
+		return;
+	glBeginQuery(GL_TIME_ELAPSED, g_frameQueries[(g_frameQueryFirst + g_frameQueryPending) % FRAME_QUERIES]);
+	g_frameQueryOpen = 1;
+#endif
+}
+
+void GR_FrameTimeEnd()
+{
+#if defined(RENDERER_OGL)
+	if (!g_frameQueryOpen)
+		return;
+	glEndQuery(GL_TIME_ELAPSED);
+	g_frameQueryOpen = 0;
+	g_frameQueryPending++;
+#endif
+}
+
+extern "C" int PsyX_FrameTimes_Gpu(double* ms)
+{
+#if defined(RENDERER_OGL)
+	if (!g_frameQueryPending)
+		return 0;
+
+	const GLuint query = g_frameQueries[g_frameQueryFirst];
+	GLuint available = 0;
+	glGetQueryObjectuiv(query, GL_QUERY_RESULT_AVAILABLE, &available);
+	// all in flight: the oldest is waited for, so that timing goes on
+	if (!available && g_frameQueryPending < FRAME_QUERIES)
+		return 0;
+
+	GLuint ns = 0;
+	glGetQueryObjectuiv(query, GL_QUERY_RESULT, &ns);
+	g_frameQueryFirst = (g_frameQueryFirst + 1) % FRAME_QUERIES;
+	g_frameQueryPending--;
+	*ms = ns / 1e6;
+	return 1;
+#else
+	(void)ms;
+	return 0;
+#endif
+}
+
+extern "C" double PsyX_ThreadSeconds(void)
+{
+#if defined(_WIN32)
+	FILETIME created, exited, kernel, user;
+	if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user))
+		return 0;
+	return ((((unsigned long long)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime) +
+		(((unsigned long long)user.dwHighDateTime << 32) | user.dwLowDateTime)) / 1e7;
+#elif defined(CLOCK_THREAD_CPUTIME_ID) && !defined(__EMSCRIPTEN__)
+	struct timespec t;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0)
+		return 0;
+	return t.tv_sec + t.tv_nsec / 1e9;
+#else
+	return 0;
 #endif
 }
 

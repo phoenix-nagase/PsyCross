@@ -92,6 +92,7 @@ extern void GR_ResetDevice();
 extern void GR_Shutdown();
 extern void GR_BeginScene();
 extern void GR_EndScene();
+extern void GR_FrameTimeEnd();
 extern void GR_UpdateSwapIntervalState(int swapInterval);
 
 int g_vmode = -1;
@@ -950,6 +951,7 @@ void PsyX_EndScene()
 	Mesh_NextScene();
 	
 	GR_StoreFrameBuffer(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h);
+	GR_FrameTimeEnd();
 
 	GR_SwapWindow();
 	
