@@ -20,6 +20,9 @@ typedef struct
 	unsigned char	rect_uv[4];	// the first and last columns and rows
 	float			width;		// a line's or a point's, in the console's pixels
 	float			nearer;		// PsyX_Mesh_Depth's: the part of its depth it is tested and written nearer by
+	unsigned short	shade;		// how it is shaded per pixel (Mesh_Shade), 0 as its corners' colours say
+	unsigned short	lit;		// with normals (PsyX_Mesh_Normals): lit per pixel by its shade's light
+	short			n[4][3];	// the corners' normals
 	PsyX_MeshVertex	v[4];
 } MeshPolygon;
 
@@ -32,11 +35,29 @@ typedef struct
 	const MeshPolygon*	polygons;
 	float				h, ofx, ofy;
 	unsigned long long	object;
+	unsigned int		shades;		// what a polygon's shade is added to for Mesh_Shade
 } Mesh;
+
+// How a mesh's polygons are shaded per pixel (PsyX_Mesh_Normals, PsyX_Mesh_Fog): the GTE's light as
+// it was when the polygon was added, for one with normals (a normal's x y z in the GTE's 4096ths give
+// the light on each of the three lights, light times it, 0 to 32767; the colour, 0 to 1, is back plus
+// colour times those), and the fog the polygon fades into
+typedef struct
+{
+	float	light[9];	// by rows
+	float	colour[9];
+	float	back[3];
+	int		fog;		// 0 none; 1 fades; 2 and is not drawn from the end
+	float	fogColour[3];
+	float	fogStart, fogEnd, fogEase;
+} MeshShade;
 
 #if defined(__cplusplus)
 extern "C" {
 #endif
+
+// The shade a polygon names (its shade, of the mesh's buffer), or NULL
+extern const MeshShade* Mesh_Shade(unsigned int id);
 
 // The mesh a packet's two words name, or NULL (one from more than a scene ago, or never ended)
 extern const Mesh* Mesh_Find(unsigned int word0, unsigned int word1, Mesh* out);

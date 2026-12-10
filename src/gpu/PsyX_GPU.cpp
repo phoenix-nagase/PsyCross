@@ -58,6 +58,7 @@ struct GPUDrawSplit
 
 	int				drawPrimMode;
 	int				depthMode;		// a run of depth-tested meshes: PSYX_MESH_DEPTH_WRITTEN or _TESTED; 0 for all else
+	unsigned int	shade;			// a run of meshes' polygons shaded per pixel: their shade (Mesh_Shade); 0 for all else
 	bool			areaAnchored;	// its drawing area moved with anchored packets (g_areaAnchored)
 
 	u_short			startVertex;
@@ -81,6 +82,7 @@ void ClearSplits()
 	g_splitIndex = 0;
 	g_splits[0].texFormat = TF_NONE;
 	g_splits[0].depthMode = 0;
+	g_splits[0].shade = 0;
 }
 
 // Is the drawing environment's area on the screen?
@@ -1314,6 +1316,7 @@ void TriangulateQuad()
 // its polygon and clears them after): its depth test, and its pixels drawn by the fragment's share
 static int g_splitDepth = 0;
 static bool g_splitCoverage = false;
+static unsigned int g_splitShade = 0;	// shaded per pixel (PsyX_Mesh_Normals, PsyX_Mesh_Fog): the shade
 // The depths are to be cleared before the first depth-tested split drawn: a table has been parsed since
 static bool g_meshDepthFresh = false;
 
@@ -1339,6 +1342,7 @@ static void AddSplit(bool semiTrans, bool textured)
 		curSplit.textureId == textureId &&
 		curSplit.drawPrimMode == g_DrawPrimMode &&
 		curSplit.depthMode == g_splitDepth &&
+		curSplit.shade == g_splitShade &&
 		curSplit.drawenv.clip.x == activeDrawEnv.clip.x &&
 		curSplit.drawenv.clip.y == activeDrawEnv.clip.y &&
 		curSplit.drawenv.clip.w == activeDrawEnv.clip.w &&
@@ -1364,6 +1368,7 @@ static void AddSplit(bool semiTrans, bool textured)
 	split.textureId = textureId;
 	split.drawPrimMode = g_DrawPrimMode;
 	split.depthMode = g_splitDepth;
+	split.shade = g_splitShade;
 	split.areaAnchored = g_areaAnchored != 0;
 	split.drawenv = activeDrawEnv;
 	split.dispenv = activeDispEnv;
@@ -1401,6 +1406,9 @@ void DrawSplit(const GPUDrawSplit& split)
 		g_meshDepthFresh = false;
 	}
 	GR_SetMeshDepth(split.depthMode);
+
+	// meshes shaded per pixel (PsyX_Mesh_Normals, PsyX_Mesh_Fog)
+	GR_SetMeshShade(split.shade ? Mesh_Shade(split.shade) : NULL);
 
 	GR_DrawTriangles(split.startVertex, split.numVerts / 3);
 
@@ -2426,11 +2434,16 @@ static int EmitMeshPolygon(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& 
 	// pixels drawn by their fragments' share
 	const bool averaged = textured && !semiTrans && g_meshAverage;
 	const int depthMode = GR_MeshDepthAvailable() ? m.depth : 0;
+	// shaded per pixel (PsyX_Mesh_Normals, PsyX_Mesh_Fog): lit by its normals, faded by its depth
+	const MeshShade* shade = m.shade && GR_MeshShadingAvailable() ? Mesh_Shade(mesh.shades | m.shade) : NULL;
+	const bool perPixelLit = shade && m.lit;
 	g_splitDepth = depthMode;
 	g_splitCoverage = averaged;
+	g_splitShade = shade ? (mesh.shades | m.shade) : 0;
 	AddSplit(semiTrans, textured);
 	g_splitDepth = 0;
 	g_splitCoverage = false;
+	g_splitShade = 0;
 
 	// the corners as the console's polygons are made (MakeVertexQuad): 0 1 3 2, then triangulated
 	static const int quadOrder[4] = { 0, 1, 3, 2 };
@@ -2471,6 +2484,18 @@ static int EmitMeshPolygon(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& 
 		v._p0 = 1;	// projected
 		v._p1 = 1 + (filtered ? 1 : 0) + (averaged ? 2 : 0);	// homogeneous; its texture filtered, averaged
 		v.depth = 1.0f - m.nearer;
+		if (shade)
+		{
+			// the normal, for one lit: its length is made the corner's again at each pixel
+			if (perPixelLit)
+			{
+				const short* n = m.n[count == 4 ? quadOrder[i] : i];
+				v.nx = n[0];
+				v.ny = n[1];
+				v.nz = n[2];
+			}
+			v.shade = (perPixelLit ? 1 : 0) | (shade->fog ? 2 : 0);
+		}
 		if (textured)
 		{
 			v.u = s.u;

@@ -138,6 +138,9 @@ typedef struct
 	char		tcx, tcy, _p0, _p1;	// _p1: 1 a mesh's vertex (homogeneous), 2 one whose texture is filtered, 3 averaged, 4 both
 
 	u_char		fu0, fv0, fu1, fv1;	// a filtered mesh's polygon: the texture's rectangle it is filtered within
+
+	short		nx, ny, nz;	// a mesh's polygon lit per pixel (PsyX_Mesh_Normals): the corner's normal
+	short		shade;		// bit 0 lit per pixel, bit 1 in the fog (PsyX_Mesh_Fog); 0 for all else
 } GrVertex;
 #pragma pack(pop)
 
@@ -149,6 +152,7 @@ typedef enum
 	a_color,
 	a_extra,
 	a_rect,
+	a_normal,
 } ShaderAttrib;
 
 typedef enum
@@ -211,6 +215,8 @@ extern void			GR_SetStencilMode(int drawPrim);
 extern void			GR_EnableDepth(int enable);
 extern int			GR_MeshDepthAvailable(void);	// whether a fragment can write its depth (PsyX_Mesh_Depth)
 extern void			GR_SetMeshDepth(int mode);		// 0 not tested; 1 tested and written; 2 tested
+extern int			GR_MeshShadingAvailable(void);	// whether meshes can be shaded per pixel (PsyX_Mesh_Normals, PsyX_Mesh_Fog)
+extern void			GR_SetMeshShade(const void* shade);	// the MeshShade (PsyX_Mesh.h) of what is drawn next, or NULL
 extern void			GR_ClearMeshDepth(void);
 extern void			GR_SetScissorState(int enable);
 extern void			GR_SetOffscreenState(const RECT16* offscreenRect, int enable);

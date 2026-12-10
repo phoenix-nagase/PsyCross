@@ -3,6 +3,7 @@
 
 #include "../platform.h"
 #include "../gpu/PsyX_GPU.h"
+#include "../gpu/PsyX_Mesh.h"
 
 #include "PsyX/PsyX_render.h"
 #include "PsyX/PsyX_globals.h"
@@ -520,6 +521,11 @@ typedef struct
 	GLint bilinearFilterLoc;
 	GLint ditherLoc;
 	GLint meshNearLoc;
+	GLint meshLightLoc;
+	GLint meshLightColourLoc;
+	GLint meshBackLoc;
+	GLint meshFogLoc;
+	GLint meshFogColourLoc;
 	GLint texelSizeLoc;
 	GLint texLoc;
 	GLint lutLoc;
@@ -696,6 +702,55 @@ GLint u_texelSizeLoc;
 #	define MESH_DEPTH_AVAILABLE 0
 #endif
 
+// A mesh's polygon shaded per pixel (PsyX_Mesh_Normals, PsyX_Mesh_Fog; v_shade's bits say which):
+// - lit: the colour is not the corners' but the GTE's light on the pixel's normal, the corners' run
+//   across the polygon and made as long as theirs again (v_normal.w, a corner's own length at a
+//   corner): the light on each of the three lights MeshLight times the normal, 0 to 0x7FFF, and the
+//   colour MeshBack plus MeshLightColour times those, 0 to 1, as NCS has them without its roundings;
+//   times what a corner's colour is multiplied by (v_texcoord.z: twice for a textured polygon);
+// - in the fog: the texel on its way to MeshFogColour by its depth (the reciprocal of
+//   gl_FragCoord.w, a mesh's vertex being homogeneous): k from MeshFog's start (x) to its end (by
+//   y, the reciprocal of the way), eased by z; with w, not drawn from the end.
+#if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
+#	define MESH_SHADING_AVAILABLE 1
+#	define GPU_MESH_SHADE_VARYINGS \
+	"	varying vec4 v_normal;\n"\
+	"	varying float v_shade;\n"
+#	define GPU_MESH_SHADE_VERTEX \
+	"		v_normal = vec4(a_normal.xyz, length(a_normal.xyz));\n"\
+	"		v_shade = a_normal.w;\n"
+#	define GPU_MESH_SHADE \
+	"	uniform mat3 MeshLight;\n"\
+	"	uniform mat3 MeshLightColour;\n"\
+	"	uniform vec3 MeshBack;\n"\
+	"	uniform vec4 MeshFog;\n"\
+	"	uniform vec3 MeshFogColour;\n"\
+	"	vec4 meshShade(vec4 texel) {\n"\
+	"		vec4 c = v_color;\n"\
+	"		if (v_shade > 0.5) {\n"\
+	"			bool lit = fract(v_shade * 0.5) > 0.25;\n"\
+	"			if (lit) {\n"\
+	"				vec3 n = v_normal.xyz * (v_normal.w / max(length(v_normal.xyz), 0.000001));\n"\
+	"				vec3 ir = clamp(MeshLight * n, 0.0, 32767.0);\n"\
+	"				c.xyz = clamp(MeshBack + MeshLightColour * ir, 0.0, 1.0) * v_texcoord.z;\n"\
+	"			}\n"\
+	"			if (v_shade > 1.5) {\n"\
+	"				float k = (1.0 / gl_FragCoord.w - MeshFog.x) * MeshFog.y;\n"\
+	"				if (MeshFog.w > 0.5 && k >= 1.0) { discard; }\n"\
+	"				k = clamp(k, 0.0, 1.0);\n"\
+	"				texel.xyz = mix(texel.xyz, MeshFogColour, k + MeshFog.z * k * (1.0 - k));\n"\
+	"			}\n"\
+	"		}\n"\
+	"		return texel * c;\n"\
+	"	}\n"
+#else
+#	define MESH_SHADING_AVAILABLE 0
+#	define GPU_MESH_SHADE_VARYINGS
+#	define GPU_MESH_SHADE_VERTEX
+#	define GPU_MESH_SHADE \
+	"	vec4 meshShade(vec4 texel) { return texel * v_color; }\n"
+#endif
+
 #define GPU_FRAGMENT_SAMPLE_SHADER(bit) \
 	GPU_FETCH_VRAM_FUNC\
 	GPU_ARRAY_FUNC\
@@ -757,7 +812,7 @@ GLint u_texelSizeLoc;
 	"	uniform int bilinearFilter;\n"\
 	"	void main() {\n"\
 	"		vec4 color = (v_average > 0.5) ? averagedTextureSample(v_texcoord.xy) : (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
-	"		fragColor = dither(color * v_color);\n"\
+	"		fragColor = dither(meshShade(color));\n"\
 	GPU_MESH_DEPTH\
 	"	}\n"
 	
@@ -770,7 +825,7 @@ static const char* gpu_shader_common = R"(
 	varying float v_filter;	// 1 for one
 	varying float v_average;	// 1 for a mesh's polygon whose texture is averaged where it is drawn smaller
 	varying float v_depth;	// a depth-tested mesh's: what the vertex's depth is times, or a line's or a point's depth
-)";
+)" GPU_MESH_SHADE_VARYINGS;
 
 const char* gpu_shader_4 = GPU_FRAGMENT_SAMPLE_SHADER(4);
 const char* gpu_shader_8 = GPU_FRAGMENT_SAMPLE_SHADER(8);
@@ -781,7 +836,7 @@ const char* gpu_shader_32_rgba =
 	"	void main() {\n"\
 	"		vec2 tc = v_texcoord.xy * texelSize + texelSize * 0.5;\n"\
 	"		vec4 color = texture2D(s_texture, tc);\n"\
-	"		fragColor = dither(color * v_color);\n"\
+	"		fragColor = dither(meshShade(color));\n"\
 	GPU_MESH_DEPTH\
 	"	}\n";
 
@@ -821,6 +876,7 @@ const char* gpu_shader_32_rgba =
 	"	attribute vec4 a_extra; // texcoord.xy ofs, unused.xy\n"\
 	"	attribute vec4 a_zw;\n"\
 	"	attribute vec4 a_rect;\n"\
+	"	attribute vec4 a_normal;\n"\
 	"	uniform mat4 Projection;\n"\
 	"	uniform mat4 Projection3D;\n"\
 	"	uniform float MeshNear;\n"\
@@ -832,6 +888,7 @@ const char* gpu_shader_32_rgba =
 	"		v_filter = ((a_extra.w > 1.5 && a_extra.w < 2.5) || a_extra.w > 3.5) ? 1.0 : 0.0;\n"\
 	"		v_average = a_extra.w > 2.5 ? 1.0 : 0.0;\n"\
 	"		v_depth = a_zw.y;\n"\
+	GPU_MESH_SHADE_VERTEX\
 	"		v_color = a_color;\n"\
 	"		v_color.xyz *= a_texcoord.z;\n"\
 	"		v_page_clut.x = fract(a_position.z / 16.0) * 1024.0;\n"\
@@ -959,7 +1016,7 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 		GLSL_HEADER_FRAG,
 		extra_fs_defines,
 		gpu_shader_common,
-		GPU_DITHERING,
+		GPU_DITHERING GPU_MESH_SHADE,
 		source
 	};
 
@@ -1010,6 +1067,7 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 	glBindAttribLocation(program, a_color, "a_color");
 	glBindAttribLocation(program, a_extra, "a_extra");
 	glBindAttribLocation(program, a_rect, "a_rect");
+	glBindAttribLocation(program, a_normal, "a_normal");
 
 #if USE_PGXP || USE_SUBPIXEL_VERTICES
 	glBindAttribLocation(program, a_zw, "a_zw");
@@ -1766,6 +1824,11 @@ void GR_CompilePSXShader(PSXGPU_Shader* sh, const char* source)
 	sh->ditherLoc = glGetUniformLocation(sh->shader, "ditherOn");
 	sh->projectionLoc = glGetUniformLocation(sh->shader, "Projection");
 	sh->meshNearLoc = glGetUniformLocation(sh->shader, "MeshNear");
+	sh->meshLightLoc = glGetUniformLocation(sh->shader, "MeshLight");
+	sh->meshLightColourLoc = glGetUniformLocation(sh->shader, "MeshLightColour");
+	sh->meshBackLoc = glGetUniformLocation(sh->shader, "MeshBack");
+	sh->meshFogLoc = glGetUniformLocation(sh->shader, "MeshFog");
+	sh->meshFogColourLoc = glGetUniformLocation(sh->shader, "MeshFogColour");
 	sh->texelSizeLoc = glGetUniformLocation(sh->shader, "texelSize");
 	sh->texLoc = glGetUniformLocation(sh->shader, "s_texture");
 	sh->lutLoc = glGetUniformLocation(sh->shader, "s_rgLut");
@@ -2052,6 +2115,9 @@ void GR_SetShader(const ShaderID shader)
 }
 
 
+// The shader GR_SetTexture chose last: GR_SetMeshShade's uniforms are its
+static const PSXGPU_Shader* g_curPsxShader = NULL;
+
 void GR_SetTexture(TextureID texture, TexFormat texFormat)
 {
 	GLint texLoc = 0;
@@ -2063,6 +2129,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 	{
 	case TF_4_BIT:
 		GR_SetShader(g_gpu_shader_4.shader);
+		g_curPsxShader = &g_gpu_shader_4;
 		bilinearFilterLoc = g_gpu_shader_4.bilinearFilterLoc;
 		u_projectionLoc = g_gpu_shader_4.projectionLoc;
 		meshNearLoc = g_gpu_shader_4.meshNearLoc;
@@ -2074,6 +2141,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		break;
 	case TF_8_BIT:
 		GR_SetShader(g_gpu_shader_8.shader);
+		g_curPsxShader = &g_gpu_shader_8;
 		bilinearFilterLoc = g_gpu_shader_8.bilinearFilterLoc;
 		u_projectionLoc = g_gpu_shader_8.projectionLoc;
 		meshNearLoc = g_gpu_shader_8.meshNearLoc;
@@ -2085,6 +2153,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		break;
 	case TF_16_BIT:
 		GR_SetShader(g_gpu_shader_16.shader);
+		g_curPsxShader = &g_gpu_shader_16;
 		bilinearFilterLoc = g_gpu_shader_16.bilinearFilterLoc;
 		u_projectionLoc = g_gpu_shader_16.projectionLoc;
 		meshNearLoc = g_gpu_shader_16.meshNearLoc;
@@ -2096,6 +2165,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		break;
 	case TF_32_BIT_RGBA:
 		GR_SetShader(g_gpu_shader_32_rgba.shader);
+		g_curPsxShader = &g_gpu_shader_32_rgba;
 		bilinearFilterLoc = -1;
 		u_projectionLoc = g_gpu_shader_32_rgba.projectionLoc;
 		meshNearLoc = g_gpu_shader_32_rgba.meshNearLoc;
@@ -2767,6 +2837,35 @@ void GR_SetMeshDepth(int mode)
 #endif
 }
 
+// Meshes shaded per pixel (PsyX_Mesh_Normals, PsyX_Mesh_Fog): the light and the fog of the polygons
+// drawn next, for the shader GR_SetTexture has chosen (a vertex says whether it is lit or in the fog)
+int GR_MeshShadingAvailable(void)
+{
+	return MESH_SHADING_AVAILABLE;
+}
+
+void GR_SetMeshShade(const void* shade)
+{
+#if USE_OPENGL && MESH_SHADING_AVAILABLE
+	const MeshShade* s = (const MeshShade*)shade;
+	const PSXGPU_Shader* sh = g_curPsxShader;
+
+	if (!s || !sh)
+		return;
+	// by rows here, by columns there
+	if (sh->meshLightLoc != -1)
+		glUniformMatrix3fv(sh->meshLightLoc, 1, GL_TRUE, s->light);
+	if (sh->meshLightColourLoc != -1)
+		glUniformMatrix3fv(sh->meshLightColourLoc, 1, GL_TRUE, s->colour);
+	if (sh->meshBackLoc != -1)
+		glUniform3fv(sh->meshBackLoc, 1, s->back);
+	if (sh->meshFogLoc != -1)
+		glUniform4f(sh->meshFogLoc, s->fogStart, s->fog ? 1.0f / (s->fogEnd - s->fogStart) : 0.0f, s->fogEase, s->fog == 2 ? 1.0f : 0.0f);
+	if (sh->meshFogColourLoc != -1)
+		glUniform3fv(sh->meshFogColourLoc, 1, s->fogColour);
+#endif
+}
+
 // The depths cleared to the farthest, over the whole target: before a table's first depth-tested mesh
 void GR_ClearMeshDepth(void)
 {
@@ -2898,6 +2997,7 @@ void GR_BindVertexBuffer()
 	glEnableVertexAttribArray(a_color);
 	glEnableVertexAttribArray(a_extra);
 	glEnableVertexAttribArray(a_rect);
+	glEnableVertexAttribArray(a_normal);
 
 #if USE_PGXP
 	glVertexAttribPointer(a_position, 4, GL_FLOAT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, x));
@@ -2917,6 +3017,7 @@ void GR_BindVertexBuffer()
 	glVertexAttribPointer(a_color, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GrVertex), (const void*)offsetof(GrVertex, r));
 	glVertexAttribPointer(a_extra, 4, GL_BYTE, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, tcx));
 	glVertexAttribPointer(a_rect, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, fu0));
+	glVertexAttribPointer(a_normal, 4, GL_SHORT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, nx));
 
 	g_curVertexBuffer++;
 	g_curVertexBuffer &= 1;

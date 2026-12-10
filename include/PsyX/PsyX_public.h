@@ -432,6 +432,35 @@ extern void PsyX_Mesh_SetAverage(int on);
 #define PSYX_MESH_DEPTH_TESTED	2
 extern void PsyX_Mesh_Depth(int mode, float nearer);
 
+/* Shading per pixel. The console shades at a polygon's corners: a game works a colour out for each
+   (the GTE's light on a normal, a palette faded by the polygon's depth) and the GPU runs the colours
+   evenly between them. A mesh's polygon can have the same formulas worked out at each of its pixels:
+
+   PsyX_Mesh_Normals: the polygon added next (one polygon) is lit per pixel by the GTE's light as it
+   is now, its light matrix, its colour matrix and its back colour: n is the corners' normals, x y z for
+   each corner in the polygon's order, as the game would give them to the GTE's NCS or NCT. A pixel's
+   normal is the corners' run across the polygon in perspective and made their length again (a
+   corner's own at a corner); its colour is what NCS makes of that normal, with its limits (the light
+   on each of the three lights no less than 0, the colour 0 to 255), without the rounding to 4096ths
+   and to whole colours: at a corner the GTE's colour within a step. It takes the place of the
+   corners' colours, which should still be the GTE's, for where there is no shading per pixel and
+   for the motion trace; the texture is modulated by it as by a colour. NULL: the corners' colours.
+
+   PsyX_Mesh_Fog: the polygons added from now on (until changed; it is not reset when a mesh is
+   begun) fade into a colour with their depth, pixel by pixel: none nearer than start, wholly from
+   end, in the camera's units; between, a pixel's texel (through its palette, filtered or averaged
+   as it is) or an untextured polygon's white is on its way to rgb (0 to 1 each) by k + ease k (1 - k),
+   k its depth's part of the way from start to end: ease 0 evenly, 1 for k (2 - k), fast at first.
+   The corners' colours then modulate it. With cut, what is at end and past it is not drawn. A game
+   that fades its palettes step by step gives the unfaded palette here. rgb NULL: no fog (the default).
+
+   PsyX_Mesh_ShadingAvailable: whether there is shading per pixel (OpenGL 3, OpenGL ES 3). Without,
+   both calls do nothing and a polygon is drawn with its corners' colours: a game asks, and gives the
+   colours and palettes the console's way if not */
+extern int PsyX_Mesh_ShadingAvailable(void);
+extern void PsyX_Mesh_Normals(const short* n);
+extern void PsyX_Mesh_Fog(const float* rgb, float start, float end, float ease, int cut);
+
 /* The rectangle of the texture the polygons added to the mesh from now on are filtered within
    (PsyX_Mesh_SetFilter): its first and last columns and rows, for polygons that are pieces of one
    stretch of texture (a quad fanned about its middle). NULL: each polygon's own corners' (the default

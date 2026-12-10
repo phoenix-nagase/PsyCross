@@ -16,6 +16,7 @@
 #include "PsyX_Mesh.h"
 
 #include "PsyX/PsyX_globals.h"
+#include "PsyX/PsyX_render.h"
 #include "../platform.h"
 #include "PsyX_MotionTrace.h"
 
@@ -40,6 +41,7 @@ struct MeshRecord
 
 static std::vector<MeshRecord> g_meshRecords[2];
 static std::vector<MeshPolygon> g_meshPolygons[2];
+static std::vector<MeshShade> g_meshShades[2];	// a polygon's shade is one's place here, from 1
 static int g_meshBuffer = 0;
 static unsigned int g_meshSerial = 0;
 static DR_PSYX_MESH* g_meshPacket = NULL;	// the mesh begun, or NULL
@@ -53,6 +55,96 @@ static float g_meshNearer = 0.0f;
 static int g_meshRectOn = 0;				// PsyX_Mesh_Rect: the polygons added are filtered within g_meshRect
 static unsigned char g_meshRect[4];
 unsigned int g_meshesDrawn = 0, g_meshPolygonsDrawn = 0, g_meshPolygonsDropped = 0;
+
+// Shading per pixel (PsyX_Mesh_Normals, PsyX_Mesh_Fog): the normals of the polygon added next, and
+// the fog of those added from now on
+static int g_meshNormalsOn = 0;
+static short g_meshNormals[4][3];
+static MeshShade g_meshLight;				// the GTE's light when the normals were given
+static int g_meshFog = 0;
+static float g_meshFogColour[3], g_meshFogStart = 0.0f, g_meshFogEnd = 0.0f, g_meshFogEase = 0.0f;
+
+extern "C" int PsyX_Mesh_ShadingAvailable(void)
+{
+	return GR_MeshShadingAvailable();
+}
+
+extern "C" void PsyX_Mesh_Normals(const short* n)
+{
+	g_meshNormalsOn = n != NULL && GR_MeshShadingAvailable();
+	if (!g_meshNormalsOn)
+		return;
+	memcpy(g_meshNormals, n, sizeof(g_meshNormals));
+
+	// the light as NCS has it: IR = L n >> 12, 0 to 0x7FFF; the colour (BK << 12 + LC IR) >> 12 >> 4,
+	// 0 to 255
+	const short l[9] = { C2_L11, C2_L12, C2_L13, C2_L21, C2_L22, C2_L23, C2_L31, C2_L32, C2_L33 };
+	const short c[9] = { C2_LR1, C2_LR2, C2_LR3, C2_LG1, C2_LG2, C2_LG3, C2_LB1, C2_LB2, C2_LB3 };
+	const int back[3] = { C2_RBK, C2_GBK, C2_BBK };
+	for (int i = 0; i < 9; i++)
+	{
+		g_meshLight.light[i] = (float)l[i] / 4096.0f;
+		g_meshLight.colour[i] = (float)c[i] / (4096.0f * 16.0f * 255.0f);
+	}
+	for (int i = 0; i < 3; i++)
+		g_meshLight.back[i] = (float)back[i] / (16.0f * 255.0f);
+}
+
+extern "C" void PsyX_Mesh_Fog(const float* rgb, float start, float end, float ease, int cut)
+{
+	g_meshFog = rgb != NULL && end > start && GR_MeshShadingAvailable() ? (cut ? 2 : 1) : 0;
+	if (!g_meshFog)
+		return;
+	memcpy(g_meshFogColour, rgb, sizeof(g_meshFogColour));
+	g_meshFogStart = start;
+	g_meshFogEnd = end;
+	g_meshFogEase = ease;
+}
+
+// The shade of the polygon being added, lit or not: the last one's again if it is the same, else a
+// new one; 0 for none
+static unsigned short MeshShadeOf(int lit)
+{
+	if (!lit && !g_meshFog)
+		return 0;
+
+	MeshShade s;
+	memset(&s, 0, sizeof(s));
+	if (lit)
+	{
+		memcpy(s.light, g_meshLight.light, sizeof(s.light));
+		memcpy(s.colour, g_meshLight.colour, sizeof(s.colour));
+		memcpy(s.back, g_meshLight.back, sizeof(s.back));
+	}
+	if (g_meshFog)
+	{
+		s.fog = g_meshFog;
+		memcpy(s.fogColour, g_meshFogColour, sizeof(s.fogColour));
+		s.fogStart = g_meshFogStart;
+		s.fogEnd = g_meshFogEnd;
+		s.fogEase = g_meshFogEase;
+	}
+
+	// a few a scene (the fog's, a lit model's with and without it): one of the last few again
+	std::vector<MeshShade>& shades = g_meshShades[g_meshBuffer];
+	for (size_t i = shades.size(); i > 0 && i + 4 > shades.size(); i--)
+	{
+		if (memcmp(&shades[i - 1], &s, sizeof(s)) == 0)
+			return (unsigned short)i;
+	}
+	if (shades.size() >= 0xFFFF)
+		return 0;
+	shades.push_back(s);
+	return (unsigned short)shades.size();
+}
+
+const MeshShade* Mesh_Shade(unsigned int id)
+{
+	const std::vector<MeshShade>& shades = g_meshShades[id >> 16 & 1];
+	const unsigned int index = id & 0xFFFF;
+
+	return index && index <= shades.size() ? &shades[index - 1] : NULL;
+}
 
 extern "C" void PsyX_Mesh_SetProjection(float h, float ofx, float ofy)
 {
@@ -170,6 +262,12 @@ extern "C" void PsyX_Mesh_Add(int code, int tpage, int clut, const PsyX_MeshVert
 	m.width = 0.0f;
 	for (int i = 0; i < m.count; i++)
 		m.v[i] = v[i];
+	// lit per pixel, this one alone (PsyX_Mesh_Normals), and in the fog
+	m.lit = (unsigned short)g_meshNormalsOn;
+	if (m.lit)
+		memcpy(m.n, g_meshNormals, sizeof(m.n));
+	m.shade = MeshShadeOf(m.lit);
+	g_meshNormalsOn = 0;
 	g_meshRecords[g_meshBuffer].back().count++;
 }
 
@@ -187,6 +285,8 @@ static void MeshAddFlat(int code, int count, const PsyX_MeshVertex* v, float wid
 	m.depth = (unsigned char)g_meshDepth;
 	m.nearer = g_meshNearer;
 	m.width = width > 0.0f ? width : 1.0f;
+	m.shade = 0;
+	m.lit = 0;
 	for (int i = 0; i < count; i++)
 		m.v[i] = v[i];
 	g_meshRecords[g_meshBuffer].back().count++;
@@ -255,6 +355,7 @@ const Mesh* Mesh_Find(unsigned int word0, unsigned int word1, Mesh* out)
 	out->ofx = r.ofx;
 	out->ofy = r.ofy;
 	out->object = r.object;
+	out->shades = (unsigned int)buffer << 16;
 	return out;
 }
 
@@ -265,4 +366,5 @@ void Mesh_NextScene(void)
 	g_meshBuffer ^= 1;
 	g_meshRecords[g_meshBuffer].clear();
 	g_meshPolygons[g_meshBuffer].clear();
+	g_meshShades[g_meshBuffer].clear();
 }
