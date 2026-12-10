@@ -87,25 +87,15 @@ extern "C" float g_meshNear;	// PsyX_Mesh.cpp
 int vram_need_update = 1;
 int framebuffer_need_update = 0;
 
-// The screen's render target has g_screenMargin columns of room on each side of VRAM's and g_screenRows rows
-// above and below it, for a wide view: drawing on screen may go past the display's sides by the margin
-// GR_WideMargin gives, or past its top and bottom by the rows GR_TallMargin gives (PsyX_SetWideView). The
-// room grows with the window's shape (GR_UpdateScreenTarget), from SCREEN_MARGIN_MIN columns and no rows
-#define SCREEN_MARGIN_MIN	160
-#define SCREEN_MARGIN_STEP	64
-static int g_screenMargin = SCREEN_MARGIN_MIN;
-static int g_screenRows = 0;
-#define SCREEN_MARGIN	g_screenMargin
-#define SCREEN_WIDTH	(VRAM_WIDTH + 2 * SCREEN_MARGIN)
-#define SCREEN_HEIGHT	(VRAM_HEIGHT + 2 * g_screenRows)
-
+// The screen's render targets: one for each display area drawn on (GR_UpdateScreenTarget), the window's
+// size, with room for a wide view's margins at the display's sides, or its rows above and below it
 static void GR_UpdateScreenTarget();
 static void GR_BindScreen();
 static void GR_ShowScreen();
 static void GR_ScreenRect(int x, int y, int w, int h, int* sx, int* sy, int* sw, int* sh);
 static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, GLbitfield mask);
 extern GLuint g_glScreenFramebuffer;
-extern int g_screenScale;
+static int g_screenTargetWidth = 0, g_screenTargetHeight = 0;
 
 #if defined(__EMSCRIPTEN__) || defined(__RPI__) || defined(__ANDROID__)
 #if defined(RENDERER_OGL)
@@ -478,7 +468,7 @@ void GR_BeginScene()
 	// drawing on screen is to the screen's render target (the window's size may have changed its scale)
 	GR_UpdateScreenTarget();
 	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
-	GR_ClearRect(0, 0, SCREEN_WIDTH * g_screenScale, SCREEN_HEIGHT * g_screenScale, 0.0f, 0.0f, 0.0f, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	GR_ClearRect(0, 0, g_screenTargetWidth, g_screenTargetHeight, 0.0f, 0.0f, 0.0f, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 	GR_BindScreen();
 #endif
 
@@ -1104,8 +1094,6 @@ void PsyX_DestroyRGBATexture(unsigned int texture)
 #define GL_DEPTH24_STENCIL8 0x88F0
 #endif
 
-#define SCREEN_MAX_SCALE 8
-
 
 static int g_wideView = 0;
 static int g_dither = 1;			// PsyX_SetDither
@@ -1183,38 +1171,54 @@ static int GR_FillRows(int h)
 }
 
 // The columns a wide view adds on each side of the display: as many as fill the window's width at the
-// display's 4:3, up to the room the render target has; 0 without a wide view
+// display's 4:3; 0 without a wide view
 int GR_WideMargin()
 {
 	if (!g_wideView)
 		return 0;
 
-	const int margin = GR_FillMargin(activeDispEnv.disp.w);
-	return margin > SCREEN_MARGIN ? SCREEN_MARGIN : margin;
+	return GR_FillMargin(activeDispEnv.disp.w);
 }
 
 // The rows a wide view adds above and below the display in a window taller than 4:3, which keeps the
-// display's width across the window's: as many as fill its height, up to the room the render target has;
-// 0 without a wide view or in a window 4:3 or wider
+// display's width across the window's: as many as fill its height; 0 without a wide view or in a window
+// 4:3 or wider
 int GR_TallMargin()
 {
 	if (!g_wideView)
 		return 0;
 
-	const int rows = GR_FillRows(activeDispEnv.disp.h);
-	return rows > g_screenRows ? g_screenRows : rows;
+	return GR_FillRows(activeDispEnv.disp.h);
 }
 
+// A display area's render target. It covers the area (x, y, w, h in VRAM) and margin columns at each
+// side and rows above and below it, scaleX and scaleY of its pixels to the console's: the scale at which
+// the area and the wide view's margins fill the window, so that what is shown is the window's pixels one
+// for one. Multisampled (PsyX_SetScreenSamples), it is drawn to renderbuffers, framebuffer's, and texture
+// is their resolved copy, resolveFramebuffer's: brought up to date where it is read (GR_ResolveScreen)
+struct ScreenTarget
+{
+	int x, y, w, h;			// the display area, in VRAM
+	int margin, rows;		// its room
+	float scaleX, scaleY;
+	int width, height;		// in pixels
+	int samples;
+	int windowWidth, windowHeight;	// the window's size it was made for
+	unsigned int used;		// the scene it was last drawn in
+	GLuint framebuffer, depthStencil, color, resolveFramebuffer;
+	TextureID texture;
+};
+
+#define SCREEN_TARGETS		4
+#define SCREEN_TARGET_IDLE	300		// scenes after which a target no display area has used is let go
+static ScreenTarget g_screenTargets[SCREEN_TARGETS];
+static ScreenTarget* g_screen = NULL;	// the current one: the display's (activeDispEnv)
+static unsigned int g_screenScene = 0;
+
+// The current target's, as the rest of the renderer uses them
 GLuint		g_glScreenFramebuffer = 0;
-GLuint		g_glScreenDepthStencil = 0;
 TextureID	g_screenTexture = 0;
-// Multisampled (PsyX_SetScreenSamples), the screen is drawn to renderbuffers, g_glScreenFramebuffer's, and
-// g_screenTexture is their resolved copy, g_glScreenResolveFramebuffer's: brought up to date where it is
-// read (GR_ResolveScreen)
 GLuint		g_glScreenResolveFramebuffer = 0;
-GLuint		g_glScreenColor = 0;
-static int	g_screenTargetWidth = 0, g_screenTargetHeight = 0;
-int			g_screenScale = 0;
 
 static ShaderID	g_screenShader = 0;
 static GLint	g_screenRectLoc = -1;
@@ -1245,60 +1249,6 @@ static int GR_MaxTargetSide()
 	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
 	glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRenderbuffer);
 	return maxTexture < maxRenderbuffer ? maxTexture : maxRenderbuffer;
-}
-
-// The room a wide view needs in the window, for a 320-column display or the one shown, rounded up and never
-// less than the target has: the target grows for a wider window, and does not shrink back and forth
-static int GR_WantedScreenMargin()
-{
-	const int w = activeDispEnv.disp.w > 320 ? activeDispEnv.disp.w : 320;
-	int margin = GR_FillMargin(w);
-	margin = (margin + SCREEN_MARGIN_STEP - 1) / SCREEN_MARGIN_STEP * SCREEN_MARGIN_STEP;
-	if (margin < g_screenMargin)
-		margin = g_screenMargin;
-
-	// at the least a target of scale 1
-	const int most = (GR_MaxTargetSide() - VRAM_WIDTH) / 2;
-	if (margin > most)
-		margin = most > SCREEN_MARGIN_MIN ? most : SCREEN_MARGIN_MIN;
-	return margin;
-}
-
-// The rows of room a wide view needs in a window taller than 4:3, for a 240-line display or the one shown,
-// as the columns (GR_WantedScreenMargin)
-static int GR_WantedScreenRows()
-{
-	const int h = activeDispEnv.disp.h > 240 ? activeDispEnv.disp.h : 240;
-	int rows = GR_FillRows(h);
-	rows = (rows + SCREEN_MARGIN_STEP - 1) / SCREEN_MARGIN_STEP * SCREEN_MARGIN_STEP;
-	if (rows < g_screenRows)
-		rows = g_screenRows;
-
-	const int most = (GR_MaxTargetSide() - VRAM_HEIGHT) / 2;
-	if (rows > most)
-		rows = most > 0 ? most : 0;
-	return rows;
-}
-
-// The scale that gives the window at least a pixel for each line it shows of a 240-line display (more than 240
-// with a wide view's rows), as far as the GL allows a target of margin columns and rows rows of room
-static int GR_WantedScreenScale(int margin, int rows)
-{
-	int maxScale = GR_MaxTargetSide() / (VRAM_WIDTH + 2 * margin);
-	const int maxScaleH = GR_MaxTargetSide() / (VRAM_HEIGHT + 2 * rows);
-	if (maxScale > maxScaleH)
-		maxScale = maxScaleH;
-	if (maxScale > SCREEN_MAX_SCALE)
-		maxScale = SCREEN_MAX_SCALE;
-
-	const int lines = 240 + (g_wideView ? 2 * GR_FillRows(240) : 0);
-	int scale = (g_windowHeight + lines - 1) / lines;
-	if (scale > maxScale)
-		scale = maxScale;
-	if (scale < 1)
-		scale = 1;
-
-	return scale;
 }
 
 // Draws a part of a texture (uv origin and size) over the whole viewport, with no blending, stencil,
@@ -1399,29 +1349,66 @@ static void GR_ResolveScreen(int x, int y, int w, int h)
 #endif
 }
 
-// Makes the screen's render target at the scale and with the room the window wants, keeping what VRAM's
-// part of it held
-static void GR_UpdateScreenTarget()
+// The current target's aliases (g_glScreenFramebuffer and the rest) set to t's
+static void GR_UseScreen(ScreenTarget* t)
 {
-	const int margin = GR_WantedScreenMargin();
-	const int rows = GR_WantedScreenRows();
-	const int scale = GR_WantedScreenScale(margin, rows);
-	const int samples = GR_WantedScreenSamples();
-	if (scale == g_screenScale && margin == g_screenMargin && rows == g_screenRows && samples == g_screenSamples)
-		return;
+	g_screen = t;
+	g_glScreenFramebuffer = t->framebuffer;
+	g_screenTexture = t->texture;
+	g_glScreenResolveFramebuffer = t->resolveFramebuffer;
+	g_screenSamples = t->samples;
+	g_screenTargetWidth = t->width;
+	g_screenTargetHeight = t->height;
+}
 
-	// what the last one held, for the copy below
-	if (g_screenTexture)
-		GR_ResolveScreen(0, 0, g_screenTargetWidth, g_screenTargetHeight);
+// Where a column or a row of VRAM falls in a target, in its pixels from its left or its top
+static int GR_ScreenColumn(const ScreenTarget* t, int x)
+{
+	return (int)lroundf((float)(x - t->x + t->margin) * t->scaleX);
+}
 
-	const int oldMargin = g_screenMargin;
-	const int oldRows = g_screenRows;
-	const int width = (VRAM_WIDTH + 2 * margin) * scale;
-	const int height = (VRAM_HEIGHT + 2 * rows) * scale;
+static int GR_ScreenRow(const ScreenTarget* t, int y)
+{
+	return (int)lroundf((float)(y - t->y + t->rows) * t->scaleY);
+}
 
-	TextureID texture;
-	glGenTextures(1, &texture);
-	glBindTexture(GL_TEXTURE_2D, texture);
+// Where a rectangle of VRAM is in a target, in its pixels (GL's, the first row at the bottom)
+static void GR_TargetRect(const ScreenTarget* t, int x, int y, int w, int h, int* sx, int* sy, int* sw, int* sh)
+{
+	const int x0 = GR_ScreenColumn(t, x);
+	const int x1 = GR_ScreenColumn(t, x + w);
+	const int top = GR_ScreenRow(t, y);
+	const int bottom = GR_ScreenRow(t, y + h);
+	*sx = x0;
+	*sy = t->height - bottom;
+	*sw = x1 - x0;
+	*sh = bottom - top;
+}
+
+static void GR_DeleteScreenTarget(ScreenTarget* t)
+{
+	if (t->texture)
+		GR_DestroyTexture(t->texture);
+	if (t->framebuffer)
+		glDeleteFramebuffers(1, &t->framebuffer);
+	if (t->resolveFramebuffer)
+		glDeleteFramebuffers(1, &t->resolveFramebuffer);
+	if (t->depthStencil)
+		glDeleteRenderbuffers(1, &t->depthStencil);
+	if (t->color)
+		glDeleteRenderbuffers(1, &t->color);
+	memset(t, 0, sizeof(*t));
+}
+
+// Makes the GL's objects of a target for its area, room, size and samples
+static void GR_MakeScreenTarget(ScreenTarget* t)
+{
+	const int width = t->width;
+	const int height = t->height;
+	const int samples = t->samples;
+
+	glGenTextures(1, &t->texture);
+	glBindTexture(GL_TEXTURE_2D, t->texture);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1429,58 +1416,48 @@ static void GR_UpdateScreenTarget()
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
 
-	if (!g_glScreenFramebuffer)
-		glGenFramebuffers(1, &g_glScreenFramebuffer);
-	if (g_glScreenDepthStencil)
-		glDeleteRenderbuffers(1, &g_glScreenDepthStencil);
-	glGenRenderbuffers(1, &g_glScreenDepthStencil);
+	glGenFramebuffers(1, &t->framebuffer);
+	glGenRenderbuffers(1, &t->depthStencil);
 
 #if SCREEN_MULTISAMPLE
-	if (g_glScreenColor)
-	{
-		glDeleteRenderbuffers(1, &g_glScreenColor);
-		g_glScreenColor = 0;
-	}
 	if (samples > 1)
 	{
 		// the texture is the resolved copy's; the screen is drawn to renderbuffers of so many samples
-		if (!g_glScreenResolveFramebuffer)
-			glGenFramebuffers(1, &g_glScreenResolveFramebuffer);
-		glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenResolveFramebuffer);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+		glGenFramebuffers(1, &t->resolveFramebuffer);
+		glBindFramebuffer(GL_FRAMEBUFFER, t->resolveFramebuffer);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->texture, 0);
 		GR_ClearRect(0, 0, width, height, 0.0f, 0.0f, 0.0f, GL_COLOR_BUFFER_BIT);
 
-		glGenRenderbuffers(1, &g_glScreenColor);
-		glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
-		glBindRenderbuffer(GL_RENDERBUFFER, g_glScreenColor);
+		glGenRenderbuffers(1, &t->color);
+		glBindFramebuffer(GL_FRAMEBUFFER, t->framebuffer);
+		glBindRenderbuffer(GL_RENDERBUFFER, t->color);
 		glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, width, height);
-		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, g_glScreenColor);
-		glBindRenderbuffer(GL_RENDERBUFFER, g_glScreenDepthStencil);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, t->color);
+		glBindRenderbuffer(GL_RENDERBUFFER, t->depthStencil);
 		glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH24_STENCIL8, width, height);
-		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_glScreenDepthStencil);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->depthStencil);
 	}
 	else
 #endif
 	{
-	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+	glBindFramebuffer(GL_FRAMEBUFFER, t->framebuffer);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->texture, 0);
 
 	// depth and stencil together where the GL has them (WebGL 1 by its own name), else the stencil alone
-	glBindRenderbuffer(GL_RENDERBUFFER, g_glScreenDepthStencil);
+	glBindRenderbuffer(GL_RENDERBUFFER, t->depthStencil);
 #if defined(__EMSCRIPTEN__) && OGLES_VERSION == 2
 	glRenderbufferStorage(GL_RENDERBUFFER, 0x84F9 /* WebGL's DEPTH_STENCIL */, width, height);
 #else
 	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height);
 #endif
-	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_glScreenDepthStencil);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->depthStencil);
 	}
 
 	if (samples <= 1 && glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 	{
 		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
 		glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, width, height);
-		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_glScreenDepthStencil);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, t->depthStencil);
 	}
 	glBindRenderbuffer(GL_RENDERBUFFER, 0);
 
@@ -1488,25 +1465,164 @@ static void GR_UpdateScreenTarget()
 		eprinterr("The screen's render target is incomplete\n");
 
 	GR_ClearRect(0, 0, width, height, 0.0f, 0.0f, 0.0f, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+}
 
-	if (g_screenTexture)
+// A new target starts with what VRAM holds at its area (and its room, where that lies in VRAM), as the
+// console's display would show it: what the game cleared or loaded there, or the frames it drew, as they
+// were stored back into VRAM (GR_StoreFrameBuffer). t's framebuffer is bound
+static void GR_ScreenFromVRAM(const ScreenTarget* t)
+{
+	int x0 = t->x - t->margin, y0 = t->y - t->rows;
+	int x1 = t->x + t->w + t->margin, y1 = t->y + t->h + t->rows;
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > VRAM_WIDTH) x1 = VRAM_WIDTH;
+	if (y1 > VRAM_HEIGHT) y1 = VRAM_HEIGHT;
+	const int w = x1 - x0, h = y1 - y0;
+	if (w <= 0 || h <= 0)
+		return;
+
+	u_int* rgba = (u_int*)malloc((size_t)w * h * sizeof(u_int));
+	if (!rgba)
+		return;
+	for (int j = 0; j < h; j++)
 	{
-		// what the last one held in VRAM's part, scaled
-		const float oldWidth = (float)(VRAM_WIDTH + 2 * oldMargin);
-		const float oldHeight = (float)(VRAM_HEIGHT + 2 * oldRows);
-		GR_SetViewPort(margin * scale, rows * scale, VRAM_WIDTH * scale, VRAM_HEIGHT * scale);
-		GR_DrawScreenTexture(g_screenTexture, (float)oldMargin / oldWidth, (float)oldRows / oldHeight,
-			(float)VRAM_WIDTH / oldWidth, (float)VRAM_HEIGHT / oldHeight);
-		GR_DestroyTexture(g_screenTexture);
+		// the texture's rows from the bottom up, as the target's
+		const u_short* src = vram + (size_t)(y1 - 1 - j) * VRAM_WIDTH + x0;
+		u_int* dst = rgba + (size_t)j * w;
+		for (int i = 0; i < w; i++)
+		{
+			const u_short c = src[i];
+			dst[i] = ((c & 31) << 3) | (((c >> 5) & 31) << 11) | (((c >> 10) & 31) << 19) | 0xFF000000u;
+		}
+	}
+	TextureID texture = GR_CreateRGBATexture(w, h, (u_char*)rgba);
+	free(rgba);
+
+	int sx, sy, sw, sh;
+	GR_TargetRect(t, x0, y0, w, h, &sx, &sy, &sw, &sh);
+	GR_SetViewPort(sx, sy, sw, sh);
+	GR_DrawScreenTexture(texture, 0.0f, 0.0f, 1.0f, 1.0f);
+	GR_DestroyTexture(texture);
+}
+
+// The target for the display (activeDispEnv) made current, made or made again for the window's size, the
+// wide view's room and the samples wanted (keeping what it held, scaled), or found among those of the
+// display areas drawn before, each of which keeps its own picture as each buffer of the console's
+// double-buffered display does. A target no display has used for a while is let go
+static void GR_UpdateScreenTarget()
+{
+	g_screenScene++;
+
+	int x = activeDispEnv.disp.x, y = activeDispEnv.disp.y, w = activeDispEnv.disp.w, h = activeDispEnv.disp.h;
+	if (w <= 0 || h <= 0)
+	{
+		// no display: the current target, or one for the console's usual area
+		if (g_screen)
+		{
+			g_screen->used = g_screenScene;
+			GR_UseScreen(g_screen);
+			return;
+		}
+		x = 0; y = 0; w = 320; h = 240;
 	}
 
-	g_screenTexture = texture;
-	g_screenScale = scale;
-	g_screenMargin = margin;
-	g_screenRows = rows;
-	g_screenSamples = samples;
-	g_screenTargetWidth = width;
-	g_screenTargetHeight = height;
+	// the room for a wide view's margins at its widest: whether the view is wide or not, the target keeps
+	// it (it is the window's whole width or height)
+	const int margin = GR_FillMargin(w);
+	const int rows = GR_FillRows(h);
+	const int windowWidth = g_windowWidth > 0 ? g_windowWidth : 640;
+	const int windowHeight = g_windowHeight > 0 ? g_windowHeight : 480;
+	const int samples = GR_WantedScreenSamples();
+
+	ScreenTarget* found = NULL;
+	ScreenTarget* freeSlot = NULL;
+	ScreenTarget* oldest = NULL;
+	for (int i = 0; i < SCREEN_TARGETS; i++)
+	{
+		ScreenTarget* t = &g_screenTargets[i];
+		if (!t->framebuffer)
+		{
+			if (!freeSlot)
+				freeSlot = t;
+			continue;
+		}
+		if (t->x == x && t->y == y && t->w == w && t->h == h)
+			found = t;
+		else if (g_screenScene - t->used > SCREEN_TARGET_IDLE)
+		{
+			GR_DeleteScreenTarget(t);
+			if (!freeSlot)
+				freeSlot = t;
+		}
+		else if (!oldest || t->used < oldest->used)
+			oldest = t;
+	}
+
+	if (found && found->margin == margin && found->rows == rows && found->samples == samples &&
+		found->windowWidth == windowWidth && found->windowHeight == windowHeight)
+	{
+		found->used = g_screenScene;
+		GR_UseScreen(found);
+		return;
+	}
+
+	ScreenTarget made;
+	memset(&made, 0, sizeof(made));
+	made.x = x; made.y = y; made.w = w; made.h = h;
+	made.margin = margin;
+	made.rows = rows;
+	made.samples = samples;
+	made.windowWidth = windowWidth;
+	made.windowHeight = windowHeight;
+	made.used = g_screenScene;
+
+	// the window's pixels for the area and its room, as far as the GL's largest target allows
+	int width = windowWidth, height = windowHeight;
+	const int most = GR_MaxTargetSide();
+	if (width > most) { height = (int)((long long)height * most / width); width = most; }
+	if (height > most) { width = (int)((long long)width * most / height); height = most; }
+	made.width = width;
+	made.height = height;
+	made.scaleX = (float)width / (float)(w + 2 * margin);
+	made.scaleY = (float)height / (float)(h + 2 * rows);
+	GR_MakeScreenTarget(&made);
+
+	if (found)
+	{
+		// what it held, scaled: its area and room where they fall in the new one
+		if (found->samples > 1)
+		{
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, found->framebuffer);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, found->resolveFramebuffer);
+			if (g_PreviousScissorState)
+				glDisable(GL_SCISSOR_TEST);
+			glBlitFramebuffer(0, 0, found->width, found->height, 0, 0, found->width, found->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+			if (g_PreviousScissorState)
+				glEnable(GL_SCISSOR_TEST);
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER, made.framebuffer);
+		int sx, sy, sw, sh;
+		GR_TargetRect(&made, found->x - found->margin, found->y - found->rows, found->w + 2 * found->margin, found->h + 2 * found->rows, &sx, &sy, &sw, &sh);
+		GR_SetViewPort(sx, sy, sw, sh);
+		GR_DrawScreenTexture(found->texture, 0.0f, 0.0f, 1.0f, 1.0f);
+		GR_DeleteScreenTarget(found);
+		*found = made;
+		found->used = g_screenScene;
+		GR_UseScreen(found);
+		return;
+	}
+
+	ScreenTarget* slot = freeSlot;
+	if (!slot)
+	{
+		slot = oldest;
+		GR_DeleteScreenTarget(slot);
+	}
+	*slot = made;
+	glBindFramebuffer(GL_FRAMEBUFFER, slot->framebuffer);
+	GR_ScreenFromVRAM(slot);
+	GR_UseScreen(slot);
 }
 
 static void GR_InitialiseScreen()
@@ -1525,14 +1641,11 @@ static void GR_InitialiseScreen()
 	GR_UpdateScreenTarget();
 }
 
-// Where a rectangle of VRAM is in the screen's render target, in its pixels (GL's, the first row at the bottom)
+// Where a rectangle of VRAM is in the current screen's target, in its pixels (GL's, the first row at the
+// bottom)
 static void GR_ScreenRect(int x, int y, int w, int h, int* sx, int* sy, int* sw, int* sh)
 {
-	const int s = g_screenScale;
-	*sx = (x + SCREEN_MARGIN) * s;
-	*sy = (VRAM_HEIGHT - y - h + g_screenRows) * s;
-	*sw = w * s;
-	*sh = h * s;
+	GR_TargetRect(g_screen, x, y, w, h, sx, sy, sw, sh);
 }
 
 // Draws on screen from here on: to the display's area of the screen's render target, and a wide view's margins
@@ -1552,12 +1665,12 @@ static void GR_BindScreen()
 // black bars where it does not fill the window; otherwise it fills the window
 static void GR_ShowScreen()
 {
+	int x = 0, y = 0, w = 0, h = 0;
 	if (activeDispEnv.disp.w > 0 && activeDispEnv.disp.h > 0)
 	{
 		// a multisampled screen's copy of what is shown
 		const int m = GR_WideMargin();
 		const int r = GR_TallMargin();
-		int x, y, w, h;
 		GR_ScreenRect(activeDispEnv.disp.x - m, activeDispEnv.disp.y - r, activeDispEnv.disp.w + 2 * m, activeDispEnv.disp.h + 2 * r, &x, &y, &w, &h);
 		GR_ResolveScreen(x, y, w, h);
 	}
@@ -1573,29 +1686,27 @@ static void GR_ShowScreen()
 	{
 		const int m = GR_WideMargin();
 		const int r = GR_TallMargin();
-		const int dx = activeDispEnv.disp.x - m;
 		const int dw = activeDispEnv.disp.w + 2 * m;
-		const int dy = activeDispEnv.disp.y - r;
 		const int dh = activeDispEnv.disp.h + 2 * r;
 
 		if (g_keepAspect)
 		{
 			const float aspect = 4.0f / 3.0f * ((float)dw / (float)activeDispEnv.disp.w) / ((float)dh / (float)activeDispEnv.disp.h);
-			int w = g_windowWidth, h = g_windowHeight;
-			if ((float)w > (float)h * aspect)
-				w = (int)lroundf((float)h * aspect);
+			int ww = g_windowWidth, wh = g_windowHeight;
+			if ((float)ww > (float)wh * aspect)
+				ww = (int)lroundf((float)wh * aspect);
 			else
-				h = (int)lroundf((float)w / aspect);
+				wh = (int)lroundf((float)ww / aspect);
 
 			GR_ClearRect(0, 0, g_windowWidth, g_windowHeight, 0.0f, 0.0f, 0.0f, GL_COLOR_BUFFER_BIT);
-			GR_SetViewPort((g_windowWidth - w) / 2, (g_windowHeight - h) / 2, w, h);
+			GR_SetViewPort((g_windowWidth - ww) / 2, (g_windowHeight - wh) / 2, ww, wh);
 		}
 
 		GR_DrawScreenTexture(g_screenTexture,
-			(float)(dx + SCREEN_MARGIN) / SCREEN_WIDTH,
-			(float)(VRAM_HEIGHT - dy - dh + g_screenRows) / SCREEN_HEIGHT,
-			(float)dw / SCREEN_WIDTH,
-			(float)dh / SCREEN_HEIGHT);
+			(float)x / g_screenTargetWidth,
+			(float)y / g_screenTargetHeight,
+			(float)w / g_screenTargetWidth,
+			(float)h / g_screenTargetHeight);
 
 		GR_SetViewPort(0, 0, g_windowWidth, g_windowHeight);
 	}
@@ -1845,49 +1956,13 @@ void GR_SetupClipMode(const RECT16* rect, int enable)
 	if (!scissorOn)
 		return;
 
-#if USE_PGXP
-	const float emuScreenAspect = 1.0f / (PSX_SCREEN_ASPECT * (float)g_windowWidth / (float)g_windowHeight);
-#else
-	const float emuScreenAspect = 1.0f;
-#endif
-
-	const float psxScreenWInv = 1.0f / (float)activeDispEnv.disp.w;
-	const float psxScreenHInv = 1.0f / (float)activeDispEnv.disp.h;
-
-	// first map to 0..1
-	float clipRectX = (float)(rect->x - activeDispEnv.disp.x) * psxScreenWInv;
-	float clipRectY = (float)(rect->y - activeDispEnv.disp.y) * psxScreenHInv;
-	float clipRectW = (float)(rect->w) * psxScreenWInv;
-	float clipRectH = (float)(rect->h) * psxScreenHInv;
-
-	// then map to screen
-	{
-		clipRectX -= 0.5f;
-
-		clipRectX *= emuScreenAspect;
-		clipRectW *= emuScreenAspect;
-
-		clipRectX += 0.5f;
-	}
-
 #if USE_OPENGL
-	// adjust scissor rectangle by the display's area in the screen's render target
-	int screenX, screenY, screenW, screenH;
-	GR_ScreenRect(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h, &screenX, &screenY, &screenW, &screenH);
-
-	const float flipOffset = screenH - clipRectH * (float)screenH;
-	const float crx = clipRectX * (float)screenW;
-	const float cry = clipRectY * (float)screenH;
-	const float crw = clipRectW * (float)screenW;
-	const float crh = clipRectH * (float)screenH;
-
-	// the edges rounded, not the floats truncated: the area's width in the render target is a whole number
-	// of its pixels, which a truncation of x.999 left a pixel short
-	const int x0 = (int)lroundf(screenX + crx);
-	const int x1 = (int)lroundf(screenX + crx + crw);
-	const int y0 = (int)lroundf(screenY + flipOffset - cry);
-	const int y1 = (int)lroundf(screenY + flipOffset - cry + crh);
-	glScissor(x0, y0, x1 - x0, y1 - y0);
+	// the area's rectangle where it falls in the screen's render target, its edges rounded there as every
+	// rectangle of VRAM's is (GR_ScreenRect): a scissor worked out from the display's rounded rectangle
+	// could fall a pixel short of a polygon's edge at a scale that is not whole
+	int x0, y0, w0, h0;
+	GR_ScreenRect(rect->x, rect->y, rect->w, rect->h, &x0, &y0, &w0, &h0);
+	glScissor(x0, y0, w0, h0);
 #endif
 }
 
@@ -2069,7 +2144,9 @@ void GR_ClearVRAM(int x, int y, int w, int h, unsigned char r, unsigned char g, 
 	}
 }
 
-// Clears a rectangle of VRAM on the screen (the screen's render target), whichever framebuffer is being drawn to
+// Clears a rectangle of VRAM on the screen, whichever framebuffer is being drawn to: in each display
+// area's target, the part of the area it covers; a clear across the area's width or height clears the
+// target's room on those sides too (a wide view's margins belong to their display)
 void GR_Clear(int x, int y, int w, int h, unsigned char r, unsigned char g, unsigned char b)
 {
 	framebuffer_need_update = 1;
@@ -2078,25 +2155,34 @@ void GR_Clear(int x, int y, int w, int h, unsigned char r, unsigned char g, unsi
 	GLint bound = 0;
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
 
-	// a clear across the display's width or height clears a wide view's margins on those sides too
-	const int m = GR_WideMargin();
-	if (m && x <= activeDispEnv.disp.x && x + w >= activeDispEnv.disp.x + activeDispEnv.disp.w)
+	for (int i = 0; i < SCREEN_TARGETS; i++)
 	{
-		x -= m;
-		w += 2 * m;
-	}
-	const int rows = GR_TallMargin();
-	if (rows && y <= activeDispEnv.disp.y && y + h >= activeDispEnv.disp.y + activeDispEnv.disp.h)
-	{
-		y -= rows;
-		h += 2 * rows;
-	}
+		const ScreenTarget* t = &g_screenTargets[i];
+		if (!t->framebuffer)
+			continue;
 
-	int sx, sy, sw, sh;
-	GR_ScreenRect(x, y, w, h, &sx, &sy, &sw, &sh);
+		int x0 = x > t->x ? x : t->x;
+		int x1 = x + w < t->x + t->w ? x + w : t->x + t->w;
+		int y0 = y > t->y ? y : t->y;
+		int y1 = y + h < t->y + t->h ? y + h : t->y + t->h;
+		if (x0 >= x1 || y0 >= y1)
+			continue;
+		if (x <= t->x && x + w >= t->x + t->w)
+		{
+			x0 -= t->margin;
+			x1 += t->margin;
+		}
+		if (y <= t->y && y + h >= t->y + t->h)
+		{
+			y0 -= t->rows;
+			y1 += t->rows;
+		}
 
-	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
-	GR_ClearRect(sx, sy, sw, sh, r / 255.0f, g / 255.0f, b / 255.0f, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		int sx, sy, sw, sh;
+		GR_TargetRect(t, x0, y0, x1 - x0, y1 - y0, &sx, &sy, &sw, &sh);
+		glBindFramebuffer(GL_FRAMEBUFFER, t->framebuffer);
+		GR_ClearRect(sx, sy, sw, sh, r / 255.0f, g / 255.0f, b / 255.0f, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	}
 	glBindFramebuffer(GL_FRAMEBUFFER, bound);
 #endif
 }
@@ -2264,10 +2350,16 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 		GR_Ortho2D(-0.5f * emuScreenAspect * PSX_SCREEN_ASPECT, 0.5f * emuScreenAspect * PSX_SCREEN_ASPECT, 0.5f, -0.5f, -1.0f, 1.0f);
 		GR_Perspective3D(perspectiveFOV, 1.0f, 1.0f / (emuScreenAspect * PSX_SCREEN_ASPECT), perspectiveZNear, perspectiveZFar);
 #else
-		// the display in the middle of the viewport, a wide view's margins beside, above and below it (GR_BindScreen)
+		// the display in the middle of the viewport, a wide view's margins beside, above and below it (GR_BindScreen).
+		// Everything a 256th of a pixel right and down: at a scale that is not whole, an edge can fall on the
+		// middle of a pixel of the target (228 rows of 3.125 at 712.5), which the GL then draws with the place
+		// in the texture at the edge itself, the next texel past the polygon's (a bright row under a sprite)
+		// (At a whole scale no edge at a whole pixel of the console's falls there: none.)
+		const bool whole = g_screen && g_screen->scaleX == floorf(g_screen->scaleX) && g_screen->scaleY == floorf(g_screen->scaleY);
+		const float nudge = whole ? 0.0f : 1.0f / 256.0f;
 		const int m = GR_WideMargin();
 		const int r = GR_TallMargin();
-		GR_Ortho2D(-m, activeDispEnv.disp.w + m, activeDispEnv.disp.h + r, -r, -1.0f, 1.0f);
+		GR_Ortho2D(-m - nudge, activeDispEnv.disp.w + m - nudge, activeDispEnv.disp.h + r - nudge, -r - nudge, -1.0f, 1.0f);
 #endif
 	}
 
