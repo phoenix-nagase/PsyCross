@@ -617,7 +617,11 @@ GLint u_texelSizeLoc;
 // the texels at two places a texel along each, up to 16 and 64 in all, spread over the pixel's part of the texture and
 // none from outside v_rect, each through its palette; a texel the console does not draw has no part in
 // the colour, and the fragment's share (its alpha, for BM_COVERAGE) is that of the texels drawn. A
-// pixel no larger than a texel is the filtered or the nearest texel, whole. Needs the derivatives
+// pixel no larger than a texel is the filtered or the nearest texel, whole. Filtered too
+// (PsyX_Mesh_SetFilter), each of those places is the four texels about it weighed by nearness, at one
+// place a texel along each way, up to 8 and 16 in all: a box filter of bilinear taps, which moves
+// smoothly as the place in the texture does where taps of the nearest texel step from texel to texel
+// (the far ground's shimmer), and which meets the filtered texel near. Needs the derivatives
 #if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
 #	define GPU_AVERAGED_SAMPLE \
 	"	vec4 averagedTextureSample(vec2 P) {\n"\
@@ -625,14 +629,18 @@ GLint u_texelSizeLoc;
 	"		vec2 dy = dFdy(P);\n"\
 	"		float lx = length(dx);\n"\
 	"		float ly = length(dy);\n"\
-	"		float nx = lx <= 1.001 ? 1.0 : min(ceil(2.0 * lx), 16.0);\n"\
-	"		float ny = ly <= 1.001 ? 1.0 : min(ceil(2.0 * ly), 16.0);\n"\
-	"		if (nx * ny <= 1.0) {\n"\
-	"			vec4 t = (v_filter > 0.5) ? filteredTextureSample(P) : nearestTextureSample(P);\n"\
+	"		bool filtered = v_filter > 0.5;\n"\
+	"		float per = filtered ? 1.0 : 2.0;\n"\
+	"		float most = filtered ? 8.0 : 16.0;\n"\
+	"		float nx = lx <= 1.001 ? 1.0 : min(ceil(per * lx), most);\n"\
+	"		float ny = ly <= 1.001 ? 1.0 : min(ceil(per * ly), most);\n"\
+	"		if (lx <= 1.001 && ly <= 1.001) {\n"\
+	"			vec4 t = filtered ? filteredTextureSample(P) : nearestTextureSample(P);\n"\
 	"			t.w = 1.0;\n"\
 	"			return t;\n"\
 	"		}\n"\
-	"		if (nx >= ny) nx = min(nx, max(4.0, floor(64.0 / ny))); else ny = min(ny, max(4.0, floor(64.0 / nx)));\n"\
+	"		float all = filtered ? 16.0 : 64.0;\n"\
+	"		if (nx >= ny) nx = min(nx, max(filtered ? 2.0 : 4.0, floor(all / ny))); else ny = min(ny, max(filtered ? 2.0 : 4.0, floor(all / nx)));\n"\
 	"		vec2 lo = floor(v_rect.xy + 0.5);\n"\
 	"		vec2 hi = floor(v_rect.zw + 0.5);\n"\
 	"		vec4 sum = vec4(0.0);\n"\
@@ -642,13 +650,30 @@ GLint u_texelSizeLoc;
 	"			for (int i = 0; i < 16; i++) {\n"\
 	"				if (float(i) >= nx) break;\n"\
 	"				vec2 Q = P + dx * ((float(i) + 0.5) / nx - 0.5) + dy * ((float(j) + 0.5) / ny - 0.5);\n"\
-	"				vec2 C = samplePSX(clamp(floor(Q), lo, hi));\n"\
-	"				float drawn = float(C.r + C.g > 0.0);\n"\
-	"				sum += lut(C) * drawn;\n"\
-	"				cover += drawn;\n"\
+	"				if (filtered) {\n"\
+	"					vec2 R = Q - vec2(0.5);\n"\
+	"					vec2 f = fract(R);\n"\
+	"					vec2 p0 = clamp(floor(R), lo, hi);\n"\
+	"					vec2 p1 = clamp(floor(R) + vec2(1.0), lo, hi);\n"\
+	"					vec2 C11 = samplePSX(p0);\n"\
+	"					vec2 C21 = samplePSX(vec2(p1.x, p0.y));\n"\
+	"					vec2 C12 = samplePSX(vec2(p0.x, p1.y));\n"\
+	"					vec2 C22 = samplePSX(p1);\n"\
+	"					float w11 = float(C11.r + C11.g > 0.0) * (1.0 - f.x) * (1.0 - f.y);\n"\
+	"					float w21 = float(C21.r + C21.g > 0.0) * f.x * (1.0 - f.y);\n"\
+	"					float w12 = float(C12.r + C12.g > 0.0) * (1.0 - f.x) * f.y;\n"\
+	"					float w22 = float(C22.r + C22.g > 0.0) * f.x * f.y;\n"\
+	"					sum += lut(C11) * w11 + lut(C21) * w21 + lut(C12) * w12 + lut(C22) * w22;\n"\
+	"					cover += w11 + w21 + w12 + w22;\n"\
+	"				} else {\n"\
+	"					vec2 C = samplePSX(clamp(floor(Q), lo, hi));\n"\
+	"					float drawn = float(C.r + C.g > 0.0);\n"\
+	"					sum += lut(C) * drawn;\n"\
+	"					cover += drawn;\n"\
+	"				}\n"\
 	"			}\n"\
 	"		}\n"\
-	"		if (cover == 0.0) { discard; }\n"\
+	"		if (cover <= 0.0) { discard; }\n"\
 	"		vec4 t = sum / cover;\n"\
 	"		t.w = cover / (nx * ny);\n"\
 	"		return t;\n"\
