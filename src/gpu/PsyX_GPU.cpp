@@ -423,6 +423,42 @@ void LineSwapSourceVerts(VERTTYPE*& p0, VERTTYPE*& p1, unsigned char*& c0, unsig
 	}
 }
 
+// The console's lines' width (PsyX_SetLineWidth), in its pixels; and the middle of the polyline whose
+// segments are being made (its points' pixels' middles), toward which a thin line keeps (ThinLineSet)
+static float g_lineWidth = 1.0f;
+static bool g_lineMiddleSet = false;
+static float g_lineMiddleX, g_lineMiddleY;
+
+extern "C" void PsyX_SetLineWidth(float width)
+{
+	g_lineWidth = width > 1.0f ? 1.0f : width > 0.0f ? width : 1.0f;
+}
+
+extern float GR_ScreenPixel(int vertical);	// PsyX_render.cpp
+
+static void ThinLineSet(VERTTYPE* const* points, int count)
+{
+	float x = 0.0f, y = 0.0f;
+	for (int i = 0; i < count; i++)
+	{
+		x += points[i][0];
+		y += points[i][1];
+	}
+	g_lineMiddleX = x / count + 0.5f;
+	g_lineMiddleY = y / count + 0.5f;
+	g_lineMiddleSet = true;
+}
+
+// Where a thin line keeps in the console's pixel cell, across it (from its first side) or at an end (from
+// the cell's outer edge): next to what the line's polyline encloses, so that the corners of a box meet and
+// its sides keep touching what fills it, a quarter of a pixel either way telling; else in the middle
+static float ThinLineKeep(float toward, float room)
+{
+	if (!g_lineMiddleSet || (toward > -0.25f && toward < 0.25f))
+		return room * 0.5f;
+	return toward > 0.0f ? room : 0.0f;
+}
+
 void MakeLineArray(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, ushort gteidx)
 {
 	const VERTTYPE dx = p1[0] - p0[0];
@@ -433,7 +469,41 @@ void MakeLineArray(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, ushort gteidx)
 
 	memset(vertex, 0, sizeof(GrVertex) * 4);
 
-	if (dx > abs((short)dy)) 
+	if (g_lineWidth < 1.0f)
+	{
+		// thin (PsyX_SetLineWidth): a band of the console's line's pixels, that wide across it and a whole
+		// number of the screen's pixels, at least one; as long, less what of the end pixels it leaves
+		const bool across = dx > abs((short)dy);
+		const float pixel = GR_ScreenPixel(across);
+		float t = floorf(g_lineWidth / pixel + 0.5f) * pixel;
+		if (t < pixel)
+			t = pixel;
+		if (t > 1.0f)
+			t = 1.0f;
+		const float room = 1.0f - t;
+
+		// a: along the line, b: across it, in the console's pixels
+		const float a0 = across ? p0[0] : p0[1], a1 = across ? p1[0] : p1[1];
+		const float b0 = across ? p0[1] : p0[0], b1 = across ? p1[1] : p1[0];
+		const float ma = across ? g_lineMiddleX : g_lineMiddleY, mb = across ? g_lineMiddleY : g_lineMiddleX;
+		const float slope = (b1 - b0) / (a1 + 1.0f - a0);
+
+		const float e0 = ThinLineKeep(ma - (a0 + 0.5f), room);
+		const float e1 = ThinLineKeep((a1 + 0.5f) - ma, room);
+		const float o = ThinLineKeep(mb - (b0 + (ma - a0) * slope + 0.5f), room);
+
+		const float s0 = a0 + e0, s1 = a1 + 1.0f - e1;
+		const float c0 = b0 + e0 * slope + o, c1 = b0 + (s1 - a0) * slope + o;
+		const float cornerA[4] = { s0, s1, s1, s0 };
+		const float cornerB[4] = { c0, c1, c1 + t, c0 + t };
+		for (int i = 0; i < 4; i++)
+		{
+			vertex[i].x = (across ? cornerA[i] : cornerB[i]) + ofsX;
+			vertex[i].y = (across ? cornerB[i] : cornerA[i]) + ofsY;
+		}
+		// (the corners in the order of the console's below, across and down alike)
+	}
+	else if (dx > abs((short)dy)) 
 	{ // horizontal
 		vertex[0].x = p0[0] + ofsX;
 		vertex[0].y = p0[1] + ofsY;
@@ -1549,6 +1619,8 @@ static int ProcessFlatLines(P_TAG* polyTag)
 		LINE_F3* poly = (LINE_F3*)polyTag;
 
 		AddSplit(semiTrans, false);
+		VERTTYPE* const points[3] = { &poly->x0, &poly->x1, &poly->x2 };
+		ThinLineSet(points, 3);
 
 		{
 			VERTTYPE* p0 = &poly->x0;
@@ -1590,6 +1662,7 @@ static int ProcessFlatLines(P_TAG* polyTag)
 #endif
 		}
 
+		g_lineMiddleSet = false;
 		return 5;
 	}
 	case 0xc:
@@ -1598,6 +1671,8 @@ static int ProcessFlatLines(P_TAG* polyTag)
 		LINE_F4* poly = (LINE_F4*)polyTag;
 
 		AddSplit(semiTrans, false);
+		VERTTYPE* const points[4] = { &poly->x0, &poly->x1, &poly->x2, &poly->x3 };
+		ThinLineSet(points, 4);
 
 		{
 			VERTTYPE* p0 = &poly->x0;
@@ -1659,6 +1734,7 @@ static int ProcessFlatLines(P_TAG* polyTag)
 #endif
 		}
 
+		g_lineMiddleSet = false;
 		return 6;
 	}
 	}

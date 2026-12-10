@@ -1673,6 +1673,14 @@ static void GR_ScreenRect(int x, int y, int w, int h, int* sx, int* sy, int* sw,
 	GR_TargetRect(g_screen, x, y, w, h, sx, sy, sw, sh);
 }
 
+// A pixel of the current screen's target, in the console's pixels: across (0) or down (1)
+float GR_ScreenPixel(int vertical)
+{
+	if (!g_screen)
+		return 1.0f;
+	return 1.0f / (vertical ? g_screen->scaleY : g_screen->scaleX);
+}
+
 // Draws on screen from here on: to the display's area of the screen's render target, and a wide view's margins
 static void GR_BindScreen()
 {

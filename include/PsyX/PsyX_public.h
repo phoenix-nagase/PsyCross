@@ -216,6 +216,15 @@ extern int PsyX_FrameTimes_Gpu(double* ms);
    say) */
 extern double PsyX_ThreadSeconds(void);
 
+/* The width of the console's lines (LINE_F2 to LINE_F4, LINE_G2), in its pixels: 1, the default, a pixel
+   wide as the console draws them; less, thinner, as wide as that of a console's pixel at the scale the
+   window draws at, to a whole number of the window's pixels and at least one: thin lines at the window's
+   resolution. A thin line lies in the console's pixels the line covers: in their middle, or for a
+   polyline of three or four points next to what it encloses, its sides and ends against the inside of
+   the shape (a box's corners meet, and its sides still touch what fills it). Not for meshes' lines
+   (PsyX_Mesh_Line), which have their own width */
+extern void PsyX_SetLineWidth(float width);
+
 /* The columns the wide view adds on each side of the display now (0 without one): a game culls
    what it projects past -margin and width + margin */
 extern int PsyX_GetWideMargin(void);
