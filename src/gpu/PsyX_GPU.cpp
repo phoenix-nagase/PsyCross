@@ -6,6 +6,7 @@
 
 #include "../PsyX_main.h"
 #include "../gte/PsyX_GTE.h"
+#include "PsyX_MotionTrace.h"
 
 #include <assert.h>
 #include <math.h>
@@ -375,52 +376,34 @@ void MakeLineArray(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, ushort gteidx)
 	vertex[0].scr_h = vertex[1].scr_h = vertex[2].scr_h = vertex[3].scr_h = 0.0f;
 #endif
 
+	Trace_Corners(vertex, NULL, 2);
+
 	ScreenCoordsToEmulator(vertex, 4);
 }
 
 #if USE_SUBPIXEL_VERTICES
-// The other vertex the GTE's table has at each corner of the polygon being made (Subpixel_FindBoth),
-// in the order of the corners: z 0 for none
-typedef struct
-{
-	float x, y, z;
-} SubpixelOther;
-
-static SubpixelOther g_subpixelOthers[4];
+// The vertices the GTE's table has at each corner of the polygon being made (Subpixel_FindAll), in
+// the order of the corners, for PolygonResolve to choose from; and the vertex each corner was drawn at
+// (its object and number, for the motion trace; 0 for none)
+static SubpixelCandidate g_subpixelCandidates[4][SUBPIXEL_CANDIDATES];
+static int g_subpixelCandidateCount[4];
 static int g_subpixelOther;
+static unsigned long long g_subpixelIds[4];
 #endif
 
 inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, ushort gteidx, int lookupOfs)
 {
 #if USE_SUBPIXEL_VERTICES
 	// a vertex at the whole pixel where the GTE projected one this frame or the last is drawn where
-	// that one fell
-	float x, y, z, x2, y2, z2;
+	// that one fell (PolygonResolve picks which, when more than one fell there)
 	g_subpixelTotal++;
-	if (g_subpixelOn && Subpixel_FindBoth(p[0], p[1], &x, &y, &z, &x2, &y2, &z2))
+	if (g_subpixelOther < 4)
 	{
-		v->x = x + ofsX;
-		v->y = y + ofsY;
-		// projected: in the 3D scene (WidenEdges), its depth for the texture's perspective; a vertex
-		// placed flat on the screen (PsyX_Subpixel_Place, depth -1) has neither
-		if (z >= 0.0f)
-		{
-			v->_p0 = 1;
-			if (g_subpixelPerspective)
-				v->w = z;
-		}
-		g_subpixelExact++;
-		if (g_subpixelOther < 4)
-		{
-			SubpixelOther* o = &g_subpixelOthers[g_subpixelOther];
-			o->x = x2 + ofsX;
-			o->y = y2 + ofsY;
-			o->z = z >= 0.0f && z2 > 0.0f ? z2 : 0.0f;
-		}
-	}
-	else if (g_subpixelOther < 4)
-	{
-		g_subpixelOthers[g_subpixelOther].z = 0.0f;
+		const int i = g_subpixelOther;
+		g_subpixelIds[i] = 0;
+		g_subpixelCandidateCount[i] = g_subpixelOn ? Subpixel_FindAll(p[0], p[1], g_subpixelCandidates[i]) : 0;
+		if (g_subpixelCandidateCount[i])
+			g_subpixelExact++;
 	}
 	g_subpixelOther++;
 #endif
@@ -456,79 +439,177 @@ inline void ApplyVertexPGXP(GrVertex* v, VERTTYPE* p, float ofsX, float ofsY, us
 }
 
 #if USE_SUBPIXEL_VERTICES
-// At a corner where two vertices of different depths fell on the same pixel, the one whose depth goes
-// with the polygon's other corners: nearest, by ratio, to the mean of those with one depth, or, with
-// none, the choice of all whose depths are closest together
-static void PolygonOthers(GrVertex* vertex, int count)
+// The object a candidate belongs to: its group and object, its number left out
+static inline unsigned long long CandidateObject(const SubpixelCandidate* c)
 {
-	int ambiguous = 0;
-	float logSum = 0.0f;
-	int known = 0;
+	return c->id >> 16;
+}
 
-	for (int i = 0; i < count; i++)
-	{
-		if (g_subpixelOthers[i].z > 0.0f && vertex[i].w > 0.0f)
-			ambiguous |= 1 << i;
-		else if (vertex[i].w > 0.0f)
-		{
-			logSum += logf(vertex[i].w);
-			known++;
-		}
-	}
-	if (!ambiguous)
-		return;
+static inline float CandidateDepth(const SubpixelCandidate* c)
+{
+	return c->z > 0.0f ? logf(c->z) : 0.0f;
+}
 
-	int choice = 0;	// the corners that take the other vertex
-	if (known)
+// Each corner's vertex, of those that fell on its pixel (Subpixel_FindAll): the one of the object
+// most of the polygon's corners have a vertex of; else of its group; else the one placed as the
+// others were (flat or projected) whose depth, by ratio, is nearest the others'. Corners with none,
+// or with only another group's, stay at their whole pixels
+static void PolygonResolve(GrVertex* vertex, int count, float ofsX, float ofsY)
+{
+	// the group most corners have a vertex of, then its object most of them have one of
+	unsigned long long best = 0;
+	for (int pass = 0; pass < 2; pass++)
 	{
-		const float mean = logSum / known;
+		int bestVotes = 0;
+		unsigned long long found = 0;
 		for (int i = 0; i < count; i++)
 		{
-			if ((ambiguous & (1 << i)) &&
-				fabsf(logf(g_subpixelOthers[i].z) - mean) < fabsf(logf(vertex[i].w) - mean))
-				choice |= 1 << i;
-		}
-	}
-	else
-	{
-		float best = 1e30f;
-		for (int c = 0; c < (1 << count); c++)
-		{
-			if (c & ~ambiguous)
-				continue;
-			float lo = 1e30f, hi = 0.0f;
-			for (int i = 0; i < count; i++)
+			for (int k = 0; k < g_subpixelCandidateCount[i]; k++)
 			{
-				const float z = (c & (1 << i)) ? g_subpixelOthers[i].z : vertex[i].w;
-				lo = fminf(lo, z);
-				hi = fmaxf(hi, z);
-			}
-			if (hi / lo < best)
-			{
-				best = hi / lo;
-				choice = c;
+				const unsigned long long o = CandidateObject(&g_subpixelCandidates[i][k]);
+				const unsigned long long key = pass == 0 ? o >> 32 : o;
+				if (!o || key == found || (pass == 1 && (o >> 32) != (best >> 32)))
+					continue;
+				int votes = 0;
+				for (int j = 0; j < count; j++)
+				{
+					for (int m = 0; m < g_subpixelCandidateCount[j]; m++)
+					{
+						const unsigned long long p = CandidateObject(&g_subpixelCandidates[j][m]);
+						if (p && (pass == 0 ? p >> 32 : p) == key)
+						{
+							votes++;
+							break;
+						}
+					}
+				}
+				if (votes > bestVotes)
+				{
+					found = key;
+					bestVotes = votes;
+				}
 			}
 		}
+		if (!found)
+			break;
+		best = pass == 0 ? found << 32 : found;
 	}
+
+	// each corner's candidates: those of that object, else of its group, else all
+	int choice[4], within[4];
+	int left = 0;
 	for (int i = 0; i < count; i++)
 	{
-		if (choice & (1 << i))
+		const int n = g_subpixelCandidateCount[i];
+		within[i] = (1 << n) - 1;
+		for (int pass = 0; best && pass < 2; pass++)
 		{
-			vertex[i].x = g_subpixelOthers[i].x;
-			vertex[i].y = g_subpixelOthers[i].y;
-			vertex[i].w = g_subpixelOthers[i].z;
+			int set = 0;
+			for (int k = 0; k < n; k++)
+			{
+				const unsigned long long o = CandidateObject(&g_subpixelCandidates[i][k]);
+				if (pass == 0 ? o == best : (o >> 32) == (best >> 32))
+					set |= 1 << k;
+			}
+			if (set)
+			{
+				within[i] = set;
+				break;
+			}
 		}
+		choice[i] = -1;
+		if (within[i] && !(within[i] & (within[i] - 1)))
+		{
+			for (int k = 0; k < n; k++)
+				if (within[i] & (1 << k))
+					choice[i] = k;
+		}
+		else if (within[i])
+			left |= 1 << i;
+	}
+
+	if (left)
+	{
+		// more than one (two vertices of an object, or two things, at the pixel): the one placed as
+		// the corners decided were (flat or projected) whose depth, by ratio, is nearest theirs; with
+		// none decided, all the vertices'
+		int flat = 0, projected = 0, known = 0;
+		float sum = 0.0f;
+		for (int pass = 0; pass < 2 && !(flat + projected); pass++)
+		{
+			for (int i = 0; i < count; i++)
+			{
+				for (int k = 0; k < g_subpixelCandidateCount[i]; k++)
+				{
+					if (pass == 0 ? k != choice[i] : !(within[i] & (1 << k)))
+						continue;
+					const SubpixelCandidate* c = &g_subpixelCandidates[i][k];
+					if (c->z < 0.0f)
+						flat++;
+					else
+					{
+						projected++;
+						sum += CandidateDepth(c);
+						known++;
+					}
+				}
+			}
+		}
+		const int wantFlat = flat > projected;
+		const float mean = known ? sum / known : 0.0f;
+		for (int i = 0; i < count; i++)
+		{
+			if (!(left & (1 << i)))
+				continue;
+			float nearest = 1e30f;
+			for (int k = 0; k < g_subpixelCandidateCount[i]; k++)
+			{
+				if (!(within[i] & (1 << k)))
+					continue;
+				const SubpixelCandidate* c = &g_subpixelCandidates[i][k];
+				float d = (c->z < 0.0f) != wantFlat ? 1e20f : 0.0f;
+				if (c->z >= 0.0f && known)
+					d += fabsf(CandidateDepth(c) - mean);
+				if (d < nearest)
+				{
+					nearest = d;
+					choice[i] = k;
+				}
+			}
+		}
+	}
+
+	for (int i = 0; i < count; i++)
+	{
+		if (choice[i] < 0)
+			continue;
+		const SubpixelCandidate* c = &g_subpixelCandidates[i][choice[i]];
+		// only another group's vertex at the pixel (a corner the game placed itself between two it
+		// projected): the corner stays at its whole pixel, not at another thing's vertex
+		if (best && c->id && (c->id >> 48) != (best >> 32))
+			continue;
+		vertex[i].x = c->x + ofsX;
+		vertex[i].y = c->y + ofsY;
+		// projected: in the 3D scene (WidenEdges), its depth for the texture's perspective; a vertex
+		// placed flat on the screen (PsyX_Subpixel_Place, depth -1) has neither
+		if (c->z >= 0.0f)
+		{
+			vertex[i]._p0 = 1;
+			if (g_subpixelPerspective)
+				vertex[i].w = c->z;
+		}
+		g_subpixelIds[i] = c->id;
 	}
 }
 #endif
 
 // textures in perspective across a polygon only when each of its corners has a depth; a polygon
 // partly in the GTE's table (or not at all) is drawn as the console draws them all
-static inline void PolygonDepths(GrVertex* vertex, int count)
+static inline void PolygonDepths(GrVertex* vertex, int count, float ofsX, float ofsY)
 {
 #if USE_SUBPIXEL_VERTICES
-	if (g_subpixelOther == count && g_subpixelPerspective)
-		PolygonOthers(vertex, count);
+	if (g_subpixelOther == count)
+		PolygonResolve(vertex, count, ofsX, ofsY);
 	g_subpixelOther = 0;
 	g_subpixelPolygons++;
 	for (int i = 0; i < count; i++)
@@ -578,7 +659,12 @@ void MakeVertexTriangle(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, VERTTYPE* 
 	ApplyVertexPGXP(&vertex[0], p0, ofsX, ofsY, gteidx, -2);
 	ApplyVertexPGXP(&vertex[1], p1, ofsX, ofsY, gteidx, -1);
 	ApplyVertexPGXP(&vertex[2], p2, ofsX, ofsY, gteidx, 0);
-	PolygonDepths(vertex, 3);
+	PolygonDepths(vertex, 3, ofsX, ofsY);
+#if USE_SUBPIXEL_VERTICES
+	Trace_Corners(vertex, g_subpixelIds, 3);
+#else
+	Trace_Corners(vertex, NULL, 3);
+#endif
 
 	ScreenCoordsToEmulator(vertex, 3);
 }
@@ -614,7 +700,12 @@ void MakeVertexQuad(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, VERTTYPE* p2, 
 	ApplyVertexPGXP(&vertex[1], p1, ofsX, ofsY, gteidx, -2);
 	ApplyVertexPGXP(&vertex[2], p2, ofsX, ofsY, gteidx, -1);
 	ApplyVertexPGXP(&vertex[3], p3, ofsX, ofsY, gteidx, 0);
-	PolygonDepths(vertex, 4);
+	PolygonDepths(vertex, 4, ofsX, ofsY);
+#if USE_SUBPIXEL_VERTICES
+	Trace_Corners(vertex, g_subpixelIds, 4);
+#else
+	Trace_Corners(vertex, NULL, 4);
+#endif
 
 	ScreenCoordsToEmulator(vertex, 4);
 }
@@ -643,6 +734,8 @@ void MakeVertexRect(GrVertex* vertex, VERTTYPE* p0, short w, short h, ushort gte
 #if USE_PGXP
 	vertex[0].scr_h = vertex[1].scr_h = vertex[2].scr_h = vertex[3].scr_h = 0.0f;
 #endif
+
+	Trace_Corners(vertex, NULL, 1);
 
 	ScreenCoordsToEmulator(vertex, 4);
 }
@@ -2002,6 +2095,7 @@ int ParsePrimitive(P_TAG* polyTag)
 	const int primType = polyTag->code & 0xF0;
 
 	AnchorShift(polyTag);
+	Trace_Begin(polyTag);
 
 	int primLength = 0;
 
@@ -2078,6 +2172,8 @@ int ParsePrimitive(P_TAG* polyTag)
 	//default:
 	//	eprinterr("got %0x primitive\n", primType);
 	}
+
+	Trace_End(polyTag);
 
 	if(primLength == 0)
 	{

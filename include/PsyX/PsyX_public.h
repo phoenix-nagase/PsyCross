@@ -153,6 +153,32 @@ extern void PsyX_GTE_SetPreciseTranslation(double x, double y, double z);
 typedef void (*PsyX_PreciseVertex)(const short v[3], double out[3]);
 extern void PsyX_GTE_SetPreciseVertex(PsyX_PreciseVertex place);
 
+/* The motion trace (PsyX_MotionTrace.cpp): for each scene drawn, each polygon, line and sprite, with
+   the places its corners were drawn at, to the sub-pixel, whether its texture was in perspective, and
+   the projected vertex each corner was drawn at, by the game's group and object and the vertex's
+   number among the object's. Followed from scene to scene it shows what moves unevenly: a corner that
+   steps, that flips between two places, or that takes another vertex's place; a polygon whose
+   texture goes in and out of perspective. Its text is described in PsyX_MotionTrace.cpp.
+
+   PsyX_Trace_Stream writes every scene to path as it is drawn (NULL closes it); PsyX_Trace_Keep keeps
+   the last scenes in memory instead (0 none), for PsyX_Trace_Save to write when something is seen;
+   the two can run together. Both return 0 on failure. While paused, scenes are not traced. */
+extern int PsyX_Trace_Stream(const char* path);
+extern void PsyX_Trace_Keep(int scenes);
+extern int PsyX_Trace_Save(const char* path);
+extern void PsyX_Trace_Pause(int paused);
+
+/* What the game tells the trace: a name for a group or a list, written at the top; a note for the
+   scene being built (its frame, how far between two updates, ...), written with it; the group
+   (1 to 65535; 0 for none) and the object the GTE's projections that follow belong to, their
+   vertices numbered from 0 (an object drawn the same way each frame keeps its vertices' numbers;
+   -1 for the group's things with none of their own, as effects that come and go);
+   and the display list (an ordering table) about to be drawn. */
+extern void PsyX_Trace_Name(int id, const char* name);
+extern void PsyX_Trace_Scene(const char* label);
+extern void PsyX_Trace_Object(int group, int object);
+extern void PsyX_Trace_List(int list);
+
 /* Textures in perspective with sub-pixel vertices: on by default. A polygon whose corners all
    have their depth in the GTE's table has its texture and colours interpolated in perspective;
    off, across the screen, as on the console (the texture slides on large polygons up close) */

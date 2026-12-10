@@ -8,6 +8,7 @@
 
 #include "gpu/PsyX_GPU.h"
 #include "gte/PsyX_GTE.h"
+#include "gpu/PsyX_MotionTrace.h"
 #include "pad/PsyX_pad.h"
 
 #include "platform.h"
@@ -916,6 +917,7 @@ char PsyX_BeginScene()
 		GR_Clear(clipenv.x, clipenv.y, clipenv.w, clipenv.h, r, g, b);
 	}
 
+	Trace_BeginScene();
 	begin_scene_flag = 1;
 
 	PsyX_Log_Flush();
@@ -940,6 +942,7 @@ void PsyX_EndScene()
 #if USE_SUBPIXEL_VERTICES
 	Subpixel_NextFrame();
 #endif
+	Trace_EndScene();
 
 	GR_EndScene();
 	Moved_NextScene();

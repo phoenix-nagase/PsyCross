@@ -4,8 +4,10 @@
 
 #include "psx/libgte.h"
 #include "psx/gtereg.h"
+#include "../gpu/PsyX_MotionTrace.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 
 
@@ -378,19 +380,27 @@ int PGXP_GetCacheData(PGXPVData* out, uint lookup, ushort indexhint)
 #if USE_SUBPIXEL_VERTICES
 // An open-addressed table of the frame's projections, by whole-pixel position. An entry belongs to
 // the frame it was written in; entries of frames before the last are free, so nothing is cleared.
-// A vertex projected again to the same whole pixel at the same depth (one shared by polygons) keeps
-// the later place. Two vertices of different depths at the same whole pixel (a building's corner
-// before the ground, a near model's, drawn at four times the scale, beside a far one's) are both
-// kept, the second as the other: each polygon takes, at that corner, the depth that goes with its
-// other corners (PolygonDepths, PsyX_GPU.cpp); one alone, its texture would lean
-#define SUBPIXEL_BITS	15
-#define SUBPIXEL_PROBES	8
+// Each entry keeps the vertices that fell on its pixel this frame (SUBPIXEL_CANDIDATES), each with
+// the object the game said it belongs to (PsyX_Trace_Object), and each polygon takes, at that
+// corner, the one that goes with its other corners (PolygonResolve, PsyX_GPU.cpp): its own object's,
+// else its group's, else the one whose depth goes with theirs. Objects meet at a pixel often (a
+// building's base on the ground, the sky's corner on the horizon, cells of the ground at a corner
+// they share); taking whichever was projected last put a corner, on some frames, at another
+// object's vertex, up to a pixel away and its texture leaning with that one's depth. A vertex
+// projected again (the same object's, or, with no objects, one at the same depth) keeps the later
+// place.
+//
+// The table holds two frames, this one's and the last's: at 15 bits a frame's 10,000 projections
+// filled it past half, and a run of 8 probes failed for one or two in a hundred, drawn at their
+// whole pixels (their polygons out of perspective for a frame)
+#define SUBPIXEL_BITS	16
+#define SUBPIXEL_PROBES	32
 
 typedef struct
 {
 	uint key, frame;
-	float x, y, z;
-	float x2, y2, z2;	// the other vertex at that pixel this frame, z2 0 for none
+	int count;
+	SubpixelCandidate c[SUBPIXEL_CANDIDATES];
 } SubpixelEntry;
 
 // the same depth, as a vertex projected again; a vertex placed flat on the screen (PsyX_Subpixel_Place)
@@ -402,7 +412,8 @@ static inline int SubpixelSameDepth(float a, float b)
 	return fabsf(a - b) <= 0.02f * fmaxf(a, b);
 }
 
-static SubpixelEntry g_subpixel[1 << SUBPIXEL_BITS];
+// on the heap: a game's packets address its static data in 24 bits, and this would take 10 MB of it
+static SubpixelEntry* g_subpixel = NULL;
 static uint g_subpixelFrame = 2;
 int g_subpixelOn = 1;
 int g_subpixelPerspective = 1;
@@ -424,11 +435,18 @@ static inline int SubpixelLive(const SubpixelEntry* e)
 	return e->frame + 1 >= g_subpixelFrame;
 }
 
-void Subpixel_Store(short sx, short sy, float x, float y, float z)
+void Subpixel_Store(short sx, short sy, float x, float y, float z, unsigned long long id)
 {
 	const uint key = SubpixelKey(sx, sy);
 	uint slot = SubpixelSlot(key);
 	SubpixelEntry* free = NULL;
+
+	if (!g_subpixel)
+	{
+		g_subpixel = (SubpixelEntry*)calloc(1 << SUBPIXEL_BITS, sizeof(SubpixelEntry));
+		if (!g_subpixel)
+			return;
+	}
 
 	for (int i = 0; i < SUBPIXEL_PROBES; i++, slot = (slot + 1) & ((1 << SUBPIXEL_BITS) - 1))
 	{
@@ -447,51 +465,54 @@ void Subpixel_Store(short sx, short sy, float x, float y, float z)
 	if (!free)
 		return;
 
-	// a vertex placed flat (depth -1) gives way to a projected one at the same pixel this frame
-	if (free->key == key && free->frame == g_subpixelFrame && (free->z < 0.0f) != (z < 0.0f))
-	{
-		if (z < 0.0f)
-			return;
-		free->z2 = 0.0f;
-		free->x = x;
-		free->y = y;
-		free->z = z;
-		return;
-	}
-	if (free->key == key && free->frame == g_subpixelFrame && !SubpixelSameDepth(free->z, z))
-	{
-		// another vertex at this pixel this frame: kept as the other, unless it is the other again
-		free->x2 = x;
-		free->y2 = y;
-		free->z2 = z;
-		return;
-	}
 	if (free->key != key || free->frame != g_subpixelFrame)
-		free->z2 = 0.0f;
+		free->count = 0;
 	free->key = key;
 	free->frame = g_subpixelFrame;
-	free->x = x;
-	free->y = y;
-	free->z = z;
+
+	// the same vertex again: the same object's, or, with no objects, one at the same depth. One of
+	// another object of the same group at the same place and depth (a corner the cells of the ground
+	// share, four to a corner of the grid) is the same too, and the first is kept
+	int at = free->count;
+	for (int i = 0; i < free->count; i++)
+	{
+		const SubpixelCandidate* c = &free->c[i];
+		if (id ? c->id == id : (!c->id && SubpixelSameDepth(c->z, z)))
+		{
+			at = i;
+			break;
+		}
+		if (id && c->id >> 48 == id >> 48 && c->id != id && fabsf(c->x - x) < 0.02f && fabsf(c->y - y) < 0.02f &&
+			SubpixelSameDepth(c->z, z))
+			return;
+	}
+	// more than the entry holds: the last gives way
+	if (at == SUBPIXEL_CANDIDATES)
+		at = SUBPIXEL_CANDIDATES - 1;
+	else if (at == free->count)
+		free->count++;
+	free->c[at].x = x;
+	free->c[at].y = y;
+	free->c[at].z = z;
+	free->c[at].id = id;
 }
 
-int Subpixel_FindBoth(short sx, short sy, float* x, float* y, float* z, float* x2, float* y2, float* z2)
+int Subpixel_FindAll(short sx, short sy, SubpixelCandidate* out)
 {
 	const uint key = SubpixelKey(sx, sy);
 	uint slot = SubpixelSlot(key);
+
+	if (!g_subpixel)
+		return 0;
 
 	for (int i = 0; i < SUBPIXEL_PROBES; i++, slot = (slot + 1) & ((1 << SUBPIXEL_BITS) - 1))
 	{
 		const SubpixelEntry* e = &g_subpixel[slot];
 		if (SubpixelLive(e) && e->key == key)
 		{
-			*x = e->x;
-			*y = e->y;
-			*z = e->z;
-			*x2 = e->x2;
-			*y2 = e->y2;
-			*z2 = e->z2;
-			return 1;
+			for (int k = 0; k < e->count; k++)
+				out[k] = e->c[k];
+			return e->count;
 		}
 	}
 	return 0;
@@ -499,21 +520,13 @@ int Subpixel_FindBoth(short sx, short sy, float* x, float* y, float* z, float* x
 
 int Subpixel_Find(short sx, short sy, float* x, float* y, float* z)
 {
-	const uint key = SubpixelKey(sx, sy);
-	uint slot = SubpixelSlot(key);
-
-	for (int i = 0; i < SUBPIXEL_PROBES; i++, slot = (slot + 1) & ((1 << SUBPIXEL_BITS) - 1))
-	{
-		const SubpixelEntry* e = &g_subpixel[slot];
-		if (SubpixelLive(e) && e->key == key)
-		{
-			*x = e->x;
-			*y = e->y;
-			*z = e->z;
-			return 1;
-		}
-	}
-	return 0;
+	SubpixelCandidate c[SUBPIXEL_CANDIDATES];
+	if (!Subpixel_FindAll(sx, sy, c))
+		return 0;
+	*x = c[0].x;
+	*y = c[0].y;
+	*z = c[0].z;
+	return 1;
 }
 
 void Subpixel_NextFrame(void)
@@ -545,7 +558,7 @@ extern "C" void PsyX_Subpixel_Enable(int on)
 
 extern "C" void PsyX_Subpixel_Place(short sx, short sy, float x, float y)
 {
-	Subpixel_Store(sx, sy, x, y, -1.0f);
+	Subpixel_Store(sx, sy, x, y, -1.0f, Trace_NextVertex());
 }
 
 extern "C" void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total)
@@ -641,6 +654,8 @@ int GTE_RotTransPers(int idx, int lm)
 #if USE_SUBPIXEL_VERTICES
 	if (g_subpixelOn)
 	{
+		// the vertex's object and number (PsyX_Trace_Object): every projection is counted, stored or not
+		const unsigned long long id = Trace_NextVertex();
 		// the same projection without rounding: the camera-space point before its shift by 12,
 		// divided by its depth. A vertex the GTE clamped (too near, or off the screen's range) is
 		// left at its whole pixel. The GTE drops the fractions of the point and of its depth before
@@ -684,7 +699,7 @@ int GTE_RotTransPers(int idx, int lm)
 			const double slack = 1.5 + (1.0 + off) * ((double)C2_H + (cx > cy ? cx : cy)) / sz;
 
 			if (fabs(fx - (C2_SX2 + 0.5)) < slack && fabs(fy - (C2_SY2 + 0.5)) < slack)
-				Subpixel_Store(C2_SX2, C2_SY2, (float)fx, (float)fy, (float)sz);
+				Subpixel_Store(C2_SX2, C2_SY2, (float)fx, (float)fy, (float)sz, id);
 		}
 	}
 #endif

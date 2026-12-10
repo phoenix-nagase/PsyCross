@@ -1,0 +1,234 @@
+// The motion trace (PsyX_Trace_* in PsyX_public.h): for each scene, each polygon, line and sprite drawn,
+// with where its corners were drawn, to the sub-pixel where the GTE projected them, and which of the
+// game's objects and vertices those were. Followed from scene to scene, it shows what moves unevenly
+// between the frames: a corner that steps, flips between two places, or takes another vertex's place.
+//
+// The text it writes, a line each:
+//   N id name                 a name the game gave a group or a list (PsyX_Trace_Name)
+//   S scene label             a scene begins: its number, and the game's note for it (PsyX_Trace_Scene)
+//   P list code texture persp corners x y id ...
+//                             a primitive: the display list it was drawn from (PsyX_Trace_List), its GPU
+//                             code, its texture (its first corner's place in it with its palette, its
+//                             second's with its page; 0 untextured), 1 if drawn in perspective, and for
+//                             each corner its place in the drawing area's pixels and the projected
+//                             vertex it was drawn at, group:object:vertex in hex, or - for none
+
+#include "PsyX_MotionTrace.h"
+#include "PsyX/PsyX_public.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <string>
+#include <vector>
+
+int g_traceOn = 0;
+
+static FILE* g_traceStream = NULL;
+static int g_tracePaused = 0;
+static int g_traceKeep = 0;
+static std::vector<std::string> g_traceKept;	// a ring of the last scenes, oldest at g_traceKeptNext
+static int g_traceKeptNext = 0;
+static std::string g_traceNames;
+static std::string g_traceScene;				// the scene being drawn
+static std::string g_traceLabel;				// the game's note for the next scene
+static unsigned int g_traceSceneCount = 0;
+static int g_traceList = 0;
+static int g_traceInScene = 0;
+
+static unsigned int g_traceGroup = 0, g_traceObject = 0, g_traceVertex = 0;
+
+// the primitive being parsed
+#define TRACE_CORNERS 4
+static int g_traceCorners;
+static float g_traceX[TRACE_CORNERS], g_traceY[TRACE_CORNERS];
+static int g_tracePersp;
+static unsigned long long g_traceId[TRACE_CORNERS];
+
+static void TraceUpdate(void)
+{
+	g_traceOn = (g_traceStream || g_traceKeep > 0) && !g_tracePaused;
+}
+
+extern "C" int PsyX_Trace_Stream(const char* path)
+{
+	if (g_traceStream)
+	{
+		fclose(g_traceStream);
+		g_traceStream = NULL;
+	}
+	if (path)
+	{
+		g_traceStream = fopen(path, "w");
+		if (g_traceStream)
+			fputs(g_traceNames.c_str(), g_traceStream);
+	}
+	TraceUpdate();
+	return !path || g_traceStream;
+}
+
+extern "C" void PsyX_Trace_Keep(int scenes)
+{
+	g_traceKeep = scenes > 0 ? scenes : 0;
+	g_traceKept.clear();
+	g_traceKept.resize(g_traceKeep);
+	g_traceKeptNext = 0;
+	TraceUpdate();
+}
+
+extern "C" int PsyX_Trace_Save(const char* path)
+{
+	FILE* f = fopen(path, "w");
+	if (!f)
+		return 0;
+	fputs(g_traceNames.c_str(), f);
+	for (int i = 0; i < g_traceKeep; i++)
+	{
+		const std::string& s = g_traceKept[(g_traceKeptNext + i) % g_traceKeep];
+		fwrite(s.data(), 1, s.size(), f);
+	}
+	const int ok = !ferror(f);
+	fclose(f);
+	return ok;
+}
+
+extern "C" void PsyX_Trace_Pause(int paused)
+{
+	g_tracePaused = paused;
+	TraceUpdate();
+}
+
+extern "C" void PsyX_Trace_Name(int id, const char* name)
+{
+	char line[128];
+	snprintf(line, sizeof(line), "N %d %s\n", id, name);
+	g_traceNames += line;
+	if (g_traceStream)
+		fputs(line, g_traceStream);
+}
+
+extern "C" void PsyX_Trace_Scene(const char* label)
+{
+	g_traceLabel = label ? label : "";
+}
+
+extern "C" void PsyX_Trace_Object(int group, int object)
+{
+	g_traceGroup = (unsigned int)group & 0xFFFF;
+	g_traceObject = (unsigned int)object;
+	g_traceVertex = 0;
+}
+
+extern "C" void PsyX_Trace_List(int list)
+{
+	g_traceList = list;
+}
+
+unsigned long long Trace_NextVertex(void)
+{
+	if (!g_traceGroup)
+		return 0;
+	return (unsigned long long)g_traceGroup << 48 | (unsigned long long)g_traceObject << 16 | (g_traceVertex++ & 0xFFFF);
+}
+
+void Trace_BeginScene(void)
+{
+	g_traceInScene = g_traceOn;
+	if (!g_traceInScene)
+	{
+		g_traceLabel.clear();
+		return;
+	}
+	char line[64];
+	snprintf(line, sizeof(line), "S %u ", g_traceSceneCount);
+	g_traceScene = line;
+	g_traceScene += g_traceLabel;
+	g_traceScene += "\n";
+	g_traceLabel.clear();	// a scene the game says nothing of has no note
+}
+
+void Trace_EndScene(void)
+{
+	g_traceSceneCount++;
+	if (!g_traceInScene)
+		return;
+	g_traceInScene = 0;
+	if (g_traceStream)
+		fwrite(g_traceScene.data(), 1, g_traceScene.size(), g_traceStream);
+	if (g_traceKeep > 0)
+	{
+		g_traceKept[g_traceKeptNext].swap(g_traceScene);
+		g_traceKeptNext = (g_traceKeptNext + 1) % g_traceKeep;
+	}
+	g_traceScene.clear();
+}
+
+void Trace_Begin(P_TAG* tag)
+{
+	(void)tag;
+	g_traceCorners = 0;
+	g_tracePersp = 1;
+}
+
+void Trace_Corners(const GrVertex* vertex, const unsigned long long* id, int count)
+{
+	if (!g_traceInScene)
+		return;
+	// in perspective only if every corner of a polygon has its depth (lines and sprites have none)
+	for (int i = 0; i < count; i++)
+	{
+#if USE_SUBPIXEL_VERTICES
+		if (!id || vertex[i].w <= 0.0f)
+			g_tracePersp = 0;
+#else
+		g_tracePersp = 0;
+#endif
+	}
+	for (int i = 0; i < count && g_traceCorners < TRACE_CORNERS; i++)
+	{
+		g_traceX[g_traceCorners] = (float)vertex[i].x;
+		g_traceY[g_traceCorners] = (float)vertex[i].y;
+		g_traceId[g_traceCorners] = id ? id[i] : 0;
+		g_traceCorners++;
+	}
+}
+
+// The texture's words of a console packet by its code: a polygon's first corner's (its place in the
+// texture and its palette) and second's (and its page)
+static unsigned int TraceTexture(const unsigned int* w, int code)
+{
+	if ((code & 0xE4) != 0x24)
+		return 0;
+	const int shaded = code & 0x10;
+	// tag, colour and code, corner 0, its texture; then (colour,) corner 1, its texture
+	const int first = 3, second = shaded ? 6 : 5;
+	return w[first] ^ (w[second] >> 16) << 16;
+}
+
+void Trace_End(P_TAG* tag)
+{
+	if (!g_traceInScene || !g_traceCorners)
+		return;
+	const unsigned int* w = reinterpret_cast<const unsigned int*>(tag);
+	const int code = tag->code;
+	char line[512];
+	int n = snprintf(line, sizeof(line), "P %d %02x %08x %d %d", g_traceList, code,
+#if USE_EXTENDED_PRIM_POINTERS
+		0u,
+#else
+		TraceTexture(w, code),
+#endif
+		g_tracePersp, g_traceCorners);
+	for (int i = 0; i < g_traceCorners && n < (int)sizeof(line) - 64; i++)
+	{
+		const unsigned long long id = g_traceId[i];
+		if (id)
+			n += snprintf(line + n, sizeof(line) - n, " %.2f %.2f %x:%x:%x", g_traceX[i], g_traceY[i],
+				(unsigned int)(id >> 48), (unsigned int)(id >> 16), (unsigned int)(id & 0xFFFF));
+		else
+			n += snprintf(line + n, sizeof(line) - n, " %.2f %.2f -", g_traceX[i], g_traceY[i]);
+	}
+	(void)w;
+	g_traceScene += line;
+	g_traceScene += "\n";
+	g_traceCorners = 0;
+}
