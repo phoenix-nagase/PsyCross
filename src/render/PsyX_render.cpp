@@ -711,6 +711,9 @@ GLint u_texelSizeLoc;
 // - in the fog: the texel times the colour on its way to MeshFogColour by its depth (the reciprocal of
 //   gl_FragCoord.w, a mesh's vertex being homogeneous): k from MeshFog's start (x) to its end (by
 //   y, the reciprocal of the way), eased by z; with w, not drawn from the end.
+// v_shade is the same whole number at each corner, but a GL may run it across the polygon to a little
+// under or over it (Mesa's llvmpipe: 2, in the fog alone, came to under 2, whose half's fraction read
+// as lit, by no normal: black): it is rounded to the whole number before its bits are read.
 #if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
 #	define MESH_SHADING_AVAILABLE 1
 #	define GPU_MESH_SHADE_VARYINGS \
@@ -727,18 +730,19 @@ GLint u_texelSizeLoc;
 	"	uniform vec3 MeshFogColour;\n"\
 	"	// what is past the fog's end is not drawn: said first, before the texture is looked up\n"\
 	"	void meshCut() {\n"\
-	"		if (v_shade > 1.5 && MeshFog.w > 0.5 && (1.0 / gl_FragCoord.w - MeshFog.x) * MeshFog.y >= 1.0) { discard; }\n"\
+	"		if (floor(v_shade + 0.5) > 1.5 && MeshFog.w > 0.5 && (1.0 / gl_FragCoord.w - MeshFog.x) * MeshFog.y >= 1.0) { discard; }\n"\
 	"	}\n"\
 	"	vec4 meshShade(vec4 texel) {\n"\
 	"		vec4 c = v_color;\n"\
-	"		if (v_shade > 0.5) {\n"\
-	"			bool lit = fract(v_shade * 0.5) > 0.25;\n"\
+	"		float shade = floor(v_shade + 0.5);\n"\
+	"		if (shade > 0.5) {\n"\
+	"			bool lit = shade == 1.0 || shade == 3.0;\n"\
 	"			if (lit) {\n"\
 	"				vec3 n = v_normal.xyz * (v_normal.w / max(length(v_normal.xyz), 0.000001));\n"\
 	"				vec3 ir = clamp(MeshLight * n, 0.0, 32767.0);\n"\
 	"				c.xyz = clamp(MeshBack + MeshLightColour * ir, 0.0, 1.0) * v_texcoord.z;\n"\
 	"			}\n"\
-	"			if (v_shade > 1.5) {\n"\
+	"			if (shade > 1.5) {\n"\
 	"				float k = clamp((1.0 / gl_FragCoord.w - MeshFog.x) * MeshFog.y, 0.0, 1.0);\n"\
 	"				texel *= c;\n"\
 	"				texel.xyz = mix(texel.xyz, MeshFogColour, k + MeshFog.z * k * (1.0 - k));\n"\
