@@ -534,7 +534,7 @@ static int Interp_Sinc(const short* ring, int mask, u_int at, float frac, float 
 	{
 		// the rows about the place, between them by what is left
 		const float place = frac * SINC_PHASES;
-		const int p = (int)place;
+		const int p = place < SINC_PHASES ? (int)place : SINC_PHASES - 1;	// a fraction rounded up to 1
 		const float f = place - p;
 		const float* r0 = s_sincPoly[p];
 		const float* r1 = s_sincPoly[p + 1];
