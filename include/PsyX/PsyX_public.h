@@ -449,7 +449,7 @@ extern void PsyX_Mesh_SetAverage(int on);
    than it is: 0 for a surface; a little for what lies on another and is drawn after it (a marking
    on a wall, the later faces of a model that lie in one plane with earlier ones), so that the
    table's order still decides between them: a depth is kept to under a millionth of itself
-   (a 24-bit buffer over the logarithm of 1 to 65536 units), so a few millionths more for each
+   (a 24-bit buffer over the logarithm of 1 to 262144 units), so a few millionths more for each
    layer are enough. Without the means (OpenGL 3 or OpenGL ES 3: a fragment writes its own depth)
    every mode is PSYX_MESH_DEPTH_NONE */
 #define PSYX_MESH_DEPTH_NONE	0
