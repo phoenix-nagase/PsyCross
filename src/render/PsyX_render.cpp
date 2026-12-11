@@ -1917,14 +1917,24 @@ struct SceneBase
 #define SCENE_BASES 3
 static SceneBase g_sceneBases[SCENE_BASES];
 
-// Copies the bound read framebuffer's w by h pixels to the draw framebuffer's, the scissor aside
-static void GR_BlitWhole(GLuint from, GLuint to, int w, int h)
+// Copies framebuffer from's w by h pixels into to (whose colour is toTexture), the scissor aside.
+// OpenGL ES 2 (the web) has no blit; its screen is not multisampled, so a copy into the texture
+// does the same.
+static void GR_BlitWhole(GLuint from, GLuint to, TextureID toTexture, int w, int h)
 {
 	if (g_PreviousScissorState)
 		glDisable(GL_SCISSOR_TEST);
+#if SCREEN_MULTISAMPLE
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
 	glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#else
+	(void)to;
+	glBindFramebuffer(GL_FRAMEBUFFER, from);
+	glBindTexture(GL_TEXTURE_2D, toTexture);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
+#endif
 	if (g_PreviousScissorState)
 		glEnable(GL_SCISSOR_TEST);
 }
@@ -1950,7 +1960,7 @@ int GR_Between_Save(int slot)
 	b.target = g_screen;
 	b.targetFramebuffer = g_screen->framebuffer;
 	// (a multisampled target's samples resolved: what is put back is the same for all of a pixel's)
-	GR_BlitWhole(g_screen->framebuffer, b.framebuffer, b.width, b.height);
+	GR_BlitWhole(g_screen->framebuffer, b.framebuffer, b.texture, b.width, b.height);
 	GR_BindScreen();
 	return 1;
 }
