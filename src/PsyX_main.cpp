@@ -939,6 +939,7 @@ char PsyX_BeginScene()
 		GR_Clear(clipenv.x, clipenv.y, clipenv.w, clipenv.h, r, g, b);
 	}
 
+	Between_SceneBegin();
 	Trace_BeginScene();
 	begin_scene_flag = 1;
 
@@ -959,6 +960,7 @@ void PsyX_EndScene()
 	assert(begin_scene_flag);
 	begin_scene_flag = 0;
 
+	const int stored = Between_SceneEnd();
 #if USE_PGXP
 	PGXP_ClearCache();
 #endif
@@ -971,7 +973,8 @@ void PsyX_EndScene()
 	Moved_NextScene();
 	Mesh_NextScene();
 	
-	GR_StoreFrameBuffer(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h);
+	if (!stored)
+		GR_StoreFrameBuffer(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h);
 	GR_FrameTimeEnd();
 
 	GR_SwapWindow();

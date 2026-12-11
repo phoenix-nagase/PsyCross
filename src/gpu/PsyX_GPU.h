@@ -26,6 +26,11 @@ void DrawAllSplits();
 
 extern void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive);
 
+// PsyX_Between_*: a scene begins (its screen's target ready) and ends (before it is shown; 1 if it
+// was drawn again, the frame the game drew stored already)
+void Between_SceneBegin(void);
+int Between_SceneEnd(void);
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
 #endif

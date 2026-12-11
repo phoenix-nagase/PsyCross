@@ -230,6 +230,34 @@ extern void PsyX_SetMarginPackets(int slot, const void* start, const void* end);
    display's edges */
 extern void PsyX_WideKeep2DCounts(unsigned int* cut, unsigned int* widened, unsigned int* projected);
 
+/* Frames between a game's scenes (a game's menus at the display's rate). With PsyX_Between_Record on, each
+   scene is kept as drawn, and each primitive of it found in the scene before by what it is (its kind,
+   its texture, its place in its display list), at most a few dozen pixels away; at its end the scene
+   is drawn again from what the screen held as it began, each primitive found placed PsyX_Between_Shown's
+   share (of 4096) of the way from where it was in the scene before, its colour too, and the others where
+   they are, and shown so. PsyX_Between_Draw draws it again so at another share and shows it, for a frame
+   of the display's before the game's next: 0 if it cannot (no scene kept, one that cannot be drawn
+   again). The scene's motion trace is of what was shown, with the label given (PsyX_Trace_Scene).
+   A scene with fewer than a quarter of its primitives found is a cut, drawn as it is. */
+extern void PsyX_Between_Record(int on);
+extern void PsyX_Between_Shown(int share, const char* label);
+extern int PsyX_Between_Draw(int share, const char* label);
+
+/* Since the start (a test's counts) */
+enum
+{
+	PSYX_BETWEEN_ENDED,			/* scenes ended, kept or not */
+	PSYX_BETWEEN_SCENES,		/* kept */
+	PSYX_BETWEEN_UNDRAWABLE,	/* of them, not drawn again (a mesh, a list left unsent) */
+	PSYX_BETWEEN_DRAWN,			/* drawn again at their end */
+	PSYX_BETWEEN_CUTS,			/* of them, cuts */
+	PSYX_BETWEEN_PRIMS,			/* their primitives */
+	PSYX_BETWEEN_FOUND,			/* of them, found in the scene before (cuts aside) */
+	PSYX_BETWEEN_BETWEEN,		/* frames drawn between */
+	PSYX_BETWEEN_COUNTS
+};
+extern void PsyX_Between_Counts(unsigned int* counts);
+
 /* The console's dither on the polygons that have it (shaded ones, and textured ones in a drawing
    environment or a texture page that asks for it): 1, the default, adds its 4 by 4 pattern, a pixel
    of the screen's render target a cell; 0 draws them plain */

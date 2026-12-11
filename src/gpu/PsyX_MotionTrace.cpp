@@ -265,30 +265,94 @@ void Trace_End(P_TAG* tag)
 #endif
 }
 
+static TracePrim g_traceLast;
+static int g_traceLastSet = 0;
+
+void Trace_WritePrim(const TracePrim& p)
+{
+	char line[512];
+	int n = snprintf(line, sizeof(line), "P %d %02x %08x %d %d", p.list, p.code, p.texture, p.persp, p.corners);
+	for (int i = 0; i < p.corners && n < (int)sizeof(line) - 64; i++)
+	{
+		const unsigned long long id = p.id[i];
+		if (id)
+			n += snprintf(line + n, sizeof(line) - n, " %.2f %.2f %x:%x:%x", p.x[i], p.y[i],
+				(unsigned int)(id >> 48), (unsigned int)(id >> 16), (unsigned int)(id & 0xFFFF));
+		else
+			n += snprintf(line + n, sizeof(line) - n, " %.2f %.2f -", p.x[i], p.y[i]);
+	}
+	// the texture's places, when each corner has one
+	if (p.texcoords && n < (int)sizeof(line) - 128)
+	{
+		n += snprintf(line + n, sizeof(line) - n, " %04x %04x", p.page, p.clut);
+		for (int i = 0; i < p.corners && n < (int)sizeof(line) - 32; i++)
+			n += snprintf(line + n, sizeof(line) - n, " %d %d %.2f", p.u[i], p.v[i], p.w[i]);
+	}
+	g_traceScene += line;
+	g_traceScene += "\n";
+}
+
 void Trace_EndPolygon(int code, unsigned int texture)
 {
 	if (!g_traceInScene || !g_traceCorners)
 		return;
-	char line[512];
-	int n = snprintf(line, sizeof(line), "P %d %02x %08x %d %d", g_traceList, code, texture,
-		g_tracePersp, g_traceCorners);
-	for (int i = 0; i < g_traceCorners && n < (int)sizeof(line) - 64; i++)
+	TracePrim& p = g_traceLast;
+	p.list = g_traceList;
+	p.code = code;
+	p.texture = texture;
+	p.persp = g_tracePersp;
+	p.corners = g_traceCorners;
+	p.texcoords = g_traceTexcoords == g_traceCorners;
+	p.page = g_tracePage;
+	p.clut = g_traceClut;
+	for (int i = 0; i < g_traceCorners; i++)
 	{
-		const unsigned long long id = g_traceId[i];
-		if (id)
-			n += snprintf(line + n, sizeof(line) - n, " %.2f %.2f %x:%x:%x", g_traceX[i], g_traceY[i],
-				(unsigned int)(id >> 48), (unsigned int)(id >> 16), (unsigned int)(id & 0xFFFF));
-		else
-			n += snprintf(line + n, sizeof(line) - n, " %.2f %.2f -", g_traceX[i], g_traceY[i]);
+		p.x[i] = g_traceX[i];
+		p.y[i] = g_traceY[i];
+		p.w[i] = g_traceW[i];
+		p.id[i] = g_traceId[i];
+		p.u[i] = g_traceU[i];
+		p.v[i] = g_traceV[i];
 	}
-	// the texture's places, when each corner has one
-	if (g_traceTexcoords == g_traceCorners && n < (int)sizeof(line) - 128)
-	{
-		n += snprintf(line + n, sizeof(line) - n, " %04x %04x", g_tracePage, g_traceClut);
-		for (int i = 0; i < g_traceCorners && n < (int)sizeof(line) - 32; i++)
-			n += snprintf(line + n, sizeof(line) - n, " %d %d %.2f", g_traceU[i], g_traceV[i], g_traceW[i]);
-	}
-	g_traceScene += line;
-	g_traceScene += "\n";
+	g_traceLastSet = 1;
+	Trace_WritePrim(p);
 	g_traceCorners = 0;
+}
+
+int Trace_TakeLast(TracePrim* prim)
+{
+	if (!g_traceLastSet)
+		return 0;
+	*prim = g_traceLast;
+	g_traceLastSet = 0;
+	return 1;
+}
+
+void Trace_RestartScene(const char* label)
+{
+	if (!g_traceInScene)
+		return;
+	char line[64];
+	snprintf(line, sizeof(line), "S %u ", g_traceSceneCount);
+	g_traceScene = line;
+	g_traceScene += label ? label : "";
+	g_traceScene += "\n";
+}
+
+static std::string g_traceSuspended;
+static int g_traceSuspendedIn = 0;
+
+void Trace_SuspendScene(void)
+{
+	g_traceSuspended.swap(g_traceScene);
+	g_traceScene.clear();
+	g_traceSuspendedIn = g_traceInScene;
+	g_traceInScene = 0;
+}
+
+void Trace_ResumeScene(void)
+{
+	g_traceScene.swap(g_traceSuspended);
+	g_traceSuspended.clear();
+	g_traceInScene = g_traceSuspendedIn;
 }

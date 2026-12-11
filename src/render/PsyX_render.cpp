@@ -1905,6 +1905,98 @@ static void GR_BindScreen()
 	GR_SetViewPort(x, y, w, h);
 }
 
+// PsyX_Between_*: what a scene's target held as it began, in a texture of the target's size
+struct SceneBase
+{
+	ScreenTarget* target;
+	GLuint targetFramebuffer;	// the target's framebuffer then: a target made again is not the same
+	GLuint framebuffer;
+	TextureID texture;
+	int width, height;
+};
+#define SCENE_BASES 3
+static SceneBase g_sceneBases[SCENE_BASES];
+
+// Copies the bound read framebuffer's w by h pixels to the draw framebuffer's, the scissor aside
+static void GR_BlitWhole(GLuint from, GLuint to, int w, int h)
+{
+	if (g_PreviousScissorState)
+		glDisable(GL_SCISSOR_TEST);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
+	glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	if (g_PreviousScissorState)
+		glEnable(GL_SCISSOR_TEST);
+}
+
+int GR_Between_Save(int slot)
+{
+	if (slot < 0 || slot >= SCENE_BASES || !g_screen)
+		return 0;
+	SceneBase& b = g_sceneBases[slot];
+	if (!b.framebuffer || b.width != g_screen->width || b.height != g_screen->height)
+	{
+		if (b.texture)
+			GR_DestroyTexture(b.texture);
+		if (b.framebuffer)
+			glDeleteFramebuffers(1, &b.framebuffer);
+		b.width = g_screen->width;
+		b.height = g_screen->height;
+		b.texture = GR_CreateRGBATexture(b.width, b.height, NULL);
+		glGenFramebuffers(1, &b.framebuffer);
+		glBindFramebuffer(GL_FRAMEBUFFER, b.framebuffer);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b.texture, 0);
+	}
+	b.target = g_screen;
+	b.targetFramebuffer = g_screen->framebuffer;
+	// (a multisampled target's samples resolved: what is put back is the same for all of a pixel's)
+	GR_BlitWhole(g_screen->framebuffer, b.framebuffer, b.width, b.height);
+	GR_BindScreen();
+	return 1;
+}
+
+int GR_Between_Use(int slot)
+{
+	if (slot < 0 || slot >= SCENE_BASES)
+		return 0;
+	const SceneBase& b = g_sceneBases[slot];
+	if (!b.target || !b.framebuffer || b.target->framebuffer != b.targetFramebuffer ||
+		b.target->width != b.width || b.target->height != b.height)
+		return 0;
+	GR_UseScreen(b.target);
+	return 1;
+}
+
+void GR_Between_Restore(int slot)
+{
+	const SceneBase& b = g_sceneBases[slot];
+	// drawn, not copied: a copy cannot go into a multisampled target everywhere (OpenGL ES)
+	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_SetViewPort(0, 0, b.width, b.height);
+	GR_DrawScreenTexture(b.texture, 0.0f, 0.0f, 1.0f, 1.0f);
+	GR_ClearRect(0, 0, g_screenTargetWidth, g_screenTargetHeight, 0.0f, 0.0f, 0.0f, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	GR_BindScreen();
+}
+
+void* GR_Between_Current(void)
+{
+	return g_screen;
+}
+
+void GR_Between_UseTarget(void* target)
+{
+	if (!target)
+		return;
+	GR_UseScreen((ScreenTarget*)target);
+	GR_BindScreen();
+}
+
+void GR_Between_Show(void)
+{
+	glBindVertexArray(0);
+	GR_ShowScreen();
+}
+
 // Shows the display's area of the screen in the window, with a wide view's margins. Kept to its aspect
 // (PsyX_SetKeepAspect), the picture is as wide as the console's 4:3 and the margins make it, centred, with
 // black bars where it does not fill the window; otherwise it fills the window

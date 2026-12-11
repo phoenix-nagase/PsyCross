@@ -28,6 +28,29 @@ void Trace_End(P_TAG* tag);
 // The same for a polygon that is not a console's packet (a mesh's): its code and its texture's word
 void Trace_EndPolygon(int code, unsigned int texture);
 
+// A primitive's line as numbers (PsyX_Between_*: a scene drawn again with its primitives moved writes
+// their lines again from them)
+struct TracePrim
+{
+	int list, code, persp, corners, texcoords;
+	unsigned int texture, page, clut;
+	float x[4], y[4], w[4];
+	unsigned long long id[4];
+	unsigned char u[4], v[4];
+};
+
+// The last primitive's line, once: 1 and its numbers if a line was written since the last call
+int Trace_TakeLast(TracePrim* prim);
+// A primitive's line written in the scene being traced
+void Trace_WritePrim(const TracePrim& prim);
+// The scene being traced begun again, without its lines, with the game's note label: a scene drawn
+// again in the place of what the game drew
+void Trace_RestartScene(const char* label);
+// The scene being traced set aside while another is traced (a frame drawn between, while the game's
+// next is being drawn), and taken up again
+void Trace_SuspendScene(void);
+void Trace_ResumeScene(void);
+
 // A textured primitive's places in its texture (MakeTexcoordQuad, MakeTexcoordTriangle, MakeTexcoordRect),
 // corner by corner as Trace_Corners has them: u, v, and the first's page and palette
 void Trace_Texcoords(const GrVertex* vertex, int count);

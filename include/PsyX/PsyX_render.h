@@ -237,6 +237,17 @@ extern void			GR_ClearVRAM(int x, int y, int w, int h, unsigned char r, unsigned
 extern void			GR_UpdateVertexBuffer(const GrVertex* vertices, int count);
 extern void			GR_DrawTriangles(int start_vertex, int triangles);
 
+// PsyX_Between_*: the screen's render target as a scene began, kept in one of three slots, to draw the
+// scene again from (a frame between two of the game's): Save takes the current target's; Use makes the
+// slot's target current and binds it, 0 if it is gone (the window resized); Restore puts what was kept
+// back into it and clears its depth and stencil, as a scene's start does; Show shows it in the window
+extern int			GR_Between_Save(int slot);
+extern int			GR_Between_Use(int slot);
+extern void			GR_Between_Restore(int slot);
+extern void*		GR_Between_Current(void);
+extern void			GR_Between_UseTarget(void* target);
+extern void			GR_Between_Show(void);
+
 extern void			GR_PushDebugLabel(const char* label);
 extern void			GR_PopDebugLabel();
 

@@ -1679,6 +1679,10 @@ static void MarkSharpQuad(GrVertex* vertex)
 
 extern int g_dbg_polygonSelected;
 
+static void Between_BatchHook();
+static int g_betOpenScene();
+static int g_betOpenSceneSet(int scene);
+
 //
 // Draws all polygons after AggregatePTAG
 //
@@ -1712,6 +1716,9 @@ void DrawAllSplits()
 		PsyX_UpdateInput();
 	}
 #endif // _DEBUG
+
+	if (g_betOpenScene())
+		Between_BatchHook();
 
 	// next code ideally should be called before EndScene
 	GR_UpdateVertexBuffer(g_vertexBuffer, g_vertexIndex);
@@ -2983,9 +2990,12 @@ static int ProcessPsyXPrims(P_TAG* polyTag)
 
 // Processes primitive
 // returns processed primitive primLength in longs
+static void Between_PrimHook(P_TAG* polyTag, int first);
+
 int ParsePrimitive(P_TAG* polyTag)
 {
 	const int primType = polyTag->code & 0xF0;
+	const int betweenFirst = g_vertexIndex;
 
 	AnchorShift(polyTag);
 	Trace_Begin(polyTag);
@@ -3067,6 +3077,8 @@ int ParsePrimitive(P_TAG* polyTag)
 	}
 
 	Trace_End(polyTag);
+	if (g_betOpenScene())
+		Between_PrimHook(polyTag, betweenFirst);
 
 	if(primLength == 0)
 	{
@@ -3082,6 +3094,8 @@ void Mesh_NextScene(void);
 
 void PsyX_Trace_OTag(void* ot)
 {
+	// (not a scene: nothing of it kept for frames between)
+	const int betweenOpen = g_betOpenSceneSet(-1);
 	ClearSplits();
 	Trace_BeginScene();
 	ParsePrimitivesLinkedList((u_long*)ot, 0);
@@ -3092,4 +3106,412 @@ void PsyX_Trace_OTag(void* ot)
 	Trace_EndScene();
 	Moved_NextScene();
 	Mesh_NextScene();
+	g_betOpenSceneSet(betweenOpen);
+}
+
+// --- Frames between the game's scenes (PsyX_Between_*) ---------------------------------------------
+//
+// While on, each scene is kept as it was drawn: the vertices and splits of each display list sent, and
+// for each primitive what it is (its kind and texture: a key), where its vertices are, and its line of
+// the motion trace. A scene's primitives are found in the scene before by their keys: each the one with
+// the same key at the same place among them, when both scenes have as many, or else the nearest; not
+// one further than BETWEEN_FARTHEST pixels. A scene is then drawn again from what its target held as it
+// began (GR_Between_*), each primitive found placed a share of the way from where it was in the scene
+// before, its colour too, and one not found where it is: in the place of what the game drew, at the
+// scene's end, and between two scenes for the frames between
+
+#include <unordered_map>
+
+#define BETWEEN_FARTHEST	96.0f	// the console's pixels a primitive moves at most from a scene to the next
+#define BETWEEN_GROUP_MOST	256		// a key's primitives found by the nearest, at most; more by their order
+#define BETWEEN_CUT			4		// a scene with fewer than one in so many primitives found is a cut
+
+struct BetweenBatch
+{
+	int first, count;					// its vertices in the scene's
+	std::vector<GPUDrawSplit> splits;	// their startVertex the batch's
+};
+
+struct BetweenPrim
+{
+	unsigned long long key;
+	int first, count;		// its vertices in the scene's
+	float cx, cy;			// its middle
+	int trace;				// its trace line, or -1
+};
+
+struct BetweenScene
+{
+	std::vector<GrVertex> vertices;
+	std::vector<BetweenBatch> batches;
+	std::vector<BetweenPrim> prims;
+	std::vector<TracePrim> traces;
+	std::vector<int> found;	// for each primitive, the scene before's it was, or -1 (BetweenMatch)
+	int foundCount;
+	bool cut;				// nothing placed between it and the scene before
+	DISPENV dispenv;
+	int base;				// GR_Between_Save's slot, or -1
+	bool ok;				// it can be drawn again: no mesh, nothing pending at its end
+};
+
+static BetweenScene g_betScenes[3];
+static int g_betRecord = 0;
+static int g_betOpen = -1;				// the scene being recorded
+static int g_betNew = -1, g_betOld = -1;	// the last two recorded
+static size_t g_betBatchPrims = 0;		// the open batch's primitives: their first is the batch's
+static int g_betShare = 4096;			// the share the scene ending is drawn at
+static char g_betLabel[128];
+static unsigned int g_betCounts[PSYX_BETWEEN_COUNTS];
+
+extern "C" void PsyX_Between_Record(int on)
+{
+	g_betRecord = on != 0;
+	if (!g_betRecord)
+		g_betOpen = g_betNew = g_betOld = -1;
+}
+
+extern "C" void PsyX_Between_Shown(int share, const char* label)
+{
+	g_betShare = share;
+	snprintf(g_betLabel, sizeof(g_betLabel), "%s", label ? label : "");
+}
+
+extern "C" void PsyX_Between_Counts(unsigned int* counts)
+{
+	for (int i = 0; i < PSYX_BETWEEN_COUNTS; i++)
+		counts[i] = g_betCounts[i];
+}
+
+static unsigned long long BetweenHash(unsigned long long h, unsigned int v)
+{
+	for (int i = 0; i < 4; i++)
+	{
+		h ^= (v >> (i * 8)) & 0xFF;
+		h *= 0x100000001B3ull;
+	}
+	return h;
+}
+
+void Between_SceneBegin(void)
+{
+	if (!g_betRecord)
+	{
+		g_betOpen = -1;
+		return;
+	}
+	int slot = 0;
+	while (slot == g_betNew || slot == g_betOld)
+		slot++;
+	BetweenScene& s = g_betScenes[slot];
+	s.vertices.clear();
+	s.batches.clear();
+	s.prims.clear();
+	s.traces.clear();
+	s.found.clear();
+	s.foundCount = 0;
+	s.cut = true;
+	s.ok = true;
+	s.base = GR_Between_Save(slot) ? slot : -1;
+	g_betOpen = slot;
+	g_betBatchPrims = 0;
+}
+
+static void Between_Prim(int code, int first)
+{
+	BetweenScene& s = g_betScenes[g_betOpen];
+	TracePrim trace;
+	const bool traced = Trace_TakeLast(&trace);
+	const int count = g_vertexIndex - first;
+	if (count <= 0)
+		return;
+	BetweenPrim p;
+	unsigned long long h = 0xCBF29CE484222325ull;
+	h = BetweenHash(h, (unsigned int)s.batches.size());
+	h = BetweenHash(h, (unsigned int)code);
+	h = BetweenHash(h, (unsigned int)count);
+	float cx = 0.0f, cy = 0.0f;
+	for (int i = first; i < g_vertexIndex; i++)
+	{
+		const GrVertex& v = g_vertexBuffer[i];
+		h = BetweenHash(h, (unsigned int)(int)v.page | (unsigned int)(int)v.clut << 16);
+		h = BetweenHash(h, (unsigned int)v.u | (unsigned int)v.v << 8 | (unsigned int)(unsigned char)v._p1 << 16);
+		cx += (float)v.x;
+		cy += (float)v.y;
+	}
+	p.key = h;
+	p.first = first;
+	p.count = count;
+	p.cx = cx / count;
+	p.cy = cy / count;
+	p.trace = -1;
+	if (traced)
+	{
+		p.trace = (int)s.traces.size();
+		s.traces.push_back(trace);
+	}
+	s.prims.push_back(p);
+}
+
+static void Between_Batch(void)
+{
+	BetweenScene& s = g_betScenes[g_betOpen];
+	if (g_vertexIndex <= 0)
+		return;
+	BetweenBatch b;
+	b.first = (int)s.vertices.size();
+	b.count = g_vertexIndex;
+	s.vertices.insert(s.vertices.end(), g_vertexBuffer, g_vertexBuffer + g_vertexIndex);
+	for (int i = 1; i <= g_splitIndex; i++)
+		b.splits.push_back(g_splits[i]);
+	if (!b.splits.empty())
+		b.splits.back().numVerts = g_vertexIndex - b.splits.back().startVertex;
+	for (size_t i = g_betBatchPrims; i < s.prims.size(); i++)
+		s.prims[i].first += b.first;
+	g_betBatchPrims = s.prims.size();
+	s.batches.push_back(b);
+}
+
+// The new scene's primitives found in the old one's
+static void BetweenMatch(BetweenScene& now, const BetweenScene& before)
+{
+	const size_t n = now.prims.size();
+	now.found.assign(n, -1);
+	now.foundCount = 0;
+	std::unordered_map<unsigned long long, std::vector<int>> was, is;
+	for (size_t i = 0; i < before.prims.size(); i++)
+		was[before.prims[i].key].push_back((int)i);
+	for (size_t i = 0; i < n; i++)
+		is[now.prims[i].key].push_back((int)i);
+
+	const float farthest = BETWEEN_FARTHEST * BETWEEN_FARTHEST;
+	for (auto& group : is)
+	{
+		auto w = was.find(group.first);
+		if (w == was.end())
+			continue;
+		const std::vector<int>& a = w->second;
+		const std::vector<int>& b = group.second;
+		if (a.size() == b.size() || a.size() * b.size() > BETWEEN_GROUP_MOST * BETWEEN_GROUP_MOST)
+		{
+			// as many: by their order
+			for (size_t k = 0; k < a.size() && k < b.size(); k++)
+			{
+				const BetweenPrim& p = before.prims[a[k]];
+				const BetweenPrim& q = now.prims[b[k]];
+				const float dx = q.cx - p.cx, dy = q.cy - p.cy;
+				if (dx * dx + dy * dy <= farthest)
+					now.found[b[k]] = a[k];
+			}
+			continue;
+		}
+		// some come or go: each the nearest left
+		std::vector<char> taken(a.size(), 0);
+		for (int qi : b)
+		{
+			const BetweenPrim& q = now.prims[qi];
+			int best = -1;
+			float bestD = farthest;
+			for (size_t k = 0; k < a.size(); k++)
+			{
+				if (taken[k])
+					continue;
+				const BetweenPrim& p = before.prims[a[k]];
+				const float dx = q.cx - p.cx, dy = q.cy - p.cy;
+				const float d = dx * dx + dy * dy;
+				if (d <= bestD)
+				{
+					bestD = d;
+					best = (int)k;
+				}
+			}
+			if (best >= 0)
+			{
+				taken[best] = 1;
+				now.found[qi] = a[best];
+			}
+		}
+	}
+	for (size_t i = 0; i < n; i++)
+		now.foundCount += now.found[i] >= 0;
+}
+
+static inline float BetweenLerp(float a, float b, float t)
+{
+	return a + (b - a) * t;
+}
+
+// Draws the scene now, from what its target held as it began, its primitives found placed share/4096
+// of the way from where they were in the scene before; their trace lines written
+static void Between_Render(const BetweenScene& now, const BetweenScene* before, int share)
+{
+	const float t = (float)share / 4096.0f;
+	const bool placed = before && !now.cut && share < 4096;
+	GR_Between_Restore(now.base);
+
+	size_t p = 0;
+	for (const BetweenBatch& b : now.batches)
+	{
+		memcpy(g_vertexBuffer, &now.vertices[b.first], sizeof(GrVertex) * b.count);
+		for (; p < now.prims.size() && now.prims[p].first < b.first + b.count; p++)
+		{
+			const int f = now.found[p];
+			if (!placed || f < 0)
+				continue;
+			const BetweenPrim& q = now.prims[p];
+			const BetweenPrim& o = before->prims[f];
+			for (int i = 0; i < q.count; i++)
+			{
+				GrVertex& v = g_vertexBuffer[q.first - b.first + i];
+				const GrVertex& w = before->vertices[o.first + i];
+				v.x = BetweenLerp(w.x, v.x, t);
+				v.y = BetweenLerp(w.y, v.y, t);
+#if USE_SUBPIXEL_VERTICES
+				if (v.w > 0.0f && w.w > 0.0f)
+					v.w = BetweenLerp(w.w, v.w, t);
+				v.depth = BetweenLerp(w.depth, v.depth, t);
+#endif
+				v.r = (u_char)lroundf(BetweenLerp(w.r, v.r, t));
+				v.g = (u_char)lroundf(BetweenLerp(w.g, v.g, t));
+				v.b = (u_char)lroundf(BetweenLerp(w.b, v.b, t));
+			}
+		}
+		GR_UpdateVertexBuffer(g_vertexBuffer, b.count);
+		for (const GPUDrawSplit& split : b.splits)
+		{
+			if (split.numVerts && (split.areaAnchored || DrawEnvOnScreen(split.drawenv, split.dispenv)))
+				DrawSplit(split);
+		}
+	}
+	GR_SetMeshDepth(0);
+
+	if (!g_traceOn)
+		return;
+	for (size_t i = 0; i < now.prims.size(); i++)
+	{
+		const BetweenPrim& q = now.prims[i];
+		if (q.trace < 0)
+			continue;
+		TracePrim line = now.traces[q.trace];
+		const int f = now.found[i];
+		if (placed && f >= 0 && before->prims[f].trace >= 0)
+		{
+			const TracePrim& was = before->traces[before->prims[f].trace];
+			for (int c = 0; c < line.corners && c < was.corners; c++)
+			{
+				line.x[c] = BetweenLerp(was.x[c], line.x[c], t);
+				line.y[c] = BetweenLerp(was.y[c], line.y[c], t);
+				if (line.w[c] > 0.0f && was.w[c] > 0.0f)
+					line.w[c] = BetweenLerp(was.w[c], line.w[c], t);
+			}
+		}
+		Trace_WritePrim(line);
+	}
+}
+
+static bool BetweenDrawable(int scene)
+{
+	if (scene < 0)
+		return false;
+	const BetweenScene& s = g_betScenes[scene];
+	return s.ok && s.base >= 0 && !s.batches.empty();
+}
+
+// At a scene's end, before it is shown: kept, and drawn again at the share PsyX_Between_Shown gave;
+// 1 if so, what the game drew having been stored as the frame shown (GR_StoreFrameBuffer) first
+int Between_SceneEnd(void)
+{
+	g_betCounts[PSYX_BETWEEN_ENDED]++;
+	if (g_betOpen < 0)
+		return 0;
+	const int scene = g_betOpen;
+	g_betOpen = -1;
+	BetweenScene& s = g_betScenes[scene];
+	// what is left unsent: drawn later, in another scene
+	if (g_vertexIndex > 0)
+		s.ok = false;
+	s.dispenv = activeDispEnv;
+	g_betCounts[PSYX_BETWEEN_SCENES]++;
+	g_betOld = g_betNew;
+	g_betNew = scene;
+	if (!BetweenDrawable(scene))
+	{
+		g_betCounts[PSYX_BETWEEN_UNDRAWABLE]++;
+		return 0;
+	}
+
+	const BetweenScene* before = BetweenDrawable(g_betOld) ? &g_betScenes[g_betOld] : NULL;
+	if (before && (before->dispenv.disp.x != s.dispenv.disp.x || before->dispenv.disp.y != s.dispenv.disp.y ||
+		before->dispenv.disp.w != s.dispenv.disp.w || before->dispenv.disp.h != s.dispenv.disp.h))
+		before = NULL;
+	if (before)
+	{
+		BetweenMatch(s, *before);
+		s.cut = (size_t)s.foundCount * BETWEEN_CUT < s.prims.size();
+	}
+	else
+		s.found.assign(s.prims.size(), -1);
+	g_betCounts[PSYX_BETWEEN_PRIMS] += (unsigned int)s.prims.size();
+	g_betCounts[PSYX_BETWEEN_FOUND] += s.cut ? 0 : (unsigned int)s.foundCount;
+	if (s.cut)
+		g_betCounts[PSYX_BETWEEN_CUTS]++;
+
+	g_betCounts[PSYX_BETWEEN_DRAWN]++;
+	// (the frame the game reads back, as it drew it)
+	GR_StoreFrameBuffer(activeDispEnv.disp.x, activeDispEnv.disp.y, activeDispEnv.disp.w, activeDispEnv.disp.h);
+	Trace_RestartScene(g_betLabel);
+	Between_Render(s, before, g_betShare);
+	g_betLabel[0] = 0;
+	return 1;
+}
+
+extern "C" int PsyX_Between_Draw(int share, const char* label)
+{
+	if (!g_betRecord || !BetweenDrawable(g_betNew) || g_vertexIndex > 0)
+		return 0;
+	const BetweenScene& s = g_betScenes[g_betNew];
+	if (!GR_Between_Use(s.base))
+		return 0;
+	const BetweenScene* before = !s.cut && BetweenDrawable(g_betOld) ? &g_betScenes[g_betOld] : NULL;
+	void* const was = GR_Between_Current();
+	const DISPENV dispenv = activeDispEnv;
+
+	// the scene's display, target and room, as when it was shown
+	activeDispEnv = s.dispenv;
+	Trace_SuspendScene();
+	PsyX_Trace_Scene(label);
+	Trace_BeginScene();
+	Between_Render(s, before, share);
+	Trace_EndScene();
+	Trace_ResumeScene();
+	GR_Between_Show();
+	GR_SwapWindow();
+	activeDispEnv = dispenv;
+	GR_Between_UseTarget(was);
+	g_betCounts[PSYX_BETWEEN_BETWEEN]++;
+	return 1;
+}
+
+static int g_betOpenScene()
+{
+	return g_betOpen >= 0;
+}
+
+static int g_betOpenSceneSet(int scene)
+{
+	const int was = g_betOpen;
+	g_betOpen = scene;
+	return was;
+}
+
+static void Between_PrimHook(P_TAG* polyTag, int first)
+{
+	// a mesh's polygons are drawn later, with the list's next packet that is not a mesh
+	if ((polyTag->code & 0xFF) == 0xB3)
+		g_betScenes[g_betOpen].ok = false;
+	Between_Prim(polyTag->code, first);
+}
+
+static void Between_BatchHook()
+{
+	Between_Batch();
 }
