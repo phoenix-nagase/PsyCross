@@ -70,6 +70,35 @@ typedef struct
 
 extern void PsyX_SPU_GetStats(PsyX_SPUStats* stats);
 
+/* How the SPU resamples: a voice's samples at its pitch, and the CD input's XA sound
+   (37800 or 18900 Hz) to the output's 44100.
+   CONSOLE: as the console does, the SPU's 4-point Gaussian interpolation by its table,
+            the CD decoder's zigzag tables (the default).
+   LINEAR:  between the two samples about each output.
+   SINC:    a windowed sinc (Kaiser), 32 taps, wider with the cutoff lowered for a
+            voice faster than the output's rate.
+   A voice's output is at the same place with each: the Gaussian's, which is two
+   samples behind the one the pitch counter is at. A change takes effect at the next
+   sample mixed (the CD input's at the next written). */
+#define PSYX_SPU_RESAMPLE_CONSOLE	0
+#define PSYX_SPU_RESAMPLE_LINEAR	1
+#define PSYX_SPU_RESAMPLE_SINC		2
+
+extern void PsyX_SPU_SetResample(int kind);
+extern int PsyX_SPU_GetResample(void);
+
+/* The console's Gaussian table, its 512 entries (for tests). */
+extern const short* PsyX_SPU_GaussTable(void);
+
+/* Mixes `frames` stereo frames into `out`, as the device would take them: for a test
+   with no device (virtual time, or no SpuInit). */
+extern void PsyX_SPU_Mix(short* out, int frames);
+
+/* `tap` is given every stereo frame the SPU puts out, after the master volume, as it is
+   mixed: on SDL's audio thread with a device, else where the vblanks run. NULL for none. */
+typedef void (*PsyX_SPUTap)(const short* frames, int count, void* user);
+extern void PsyX_SPU_SetTap(PsyX_SPUTap tap, void* user);
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
 #endif
