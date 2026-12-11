@@ -214,7 +214,9 @@ extern void PsyX_SetWideView(int on);
    projected (3D) is drawn into the margins, while a 2D primitive (none of its corners projected) that
    reaches past the display is cut at the drawing area, as on the console; and a horizontal or
    vertical line drawn to an edge of the display goes on to the margin's, as an untextured shape
-   drawn to an edge already does (a frame, a fill, a gradient). Off (the default), as before */
+   drawn to an edge already does (a frame, a fill, a gradient), along a side it spans 8 pixels or
+   more (a thin bar at the edge stays one); a quad textured from a single texel is such a fill. Off
+   (the default), as before */
 extern void PsyX_SetWideKeep2D(int on);
 extern void PsyX_SetMarginFill(unsigned char r, unsigned char g, unsigned char b);
 
