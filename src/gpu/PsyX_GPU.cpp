@@ -60,6 +60,7 @@ struct GPUDrawSplit
 	int				depthMode;		// a run of depth-tested meshes: PSYX_MESH_DEPTH_WRITTEN or _TESTED; 0 for all else
 	unsigned int	shade;			// a run of meshes' polygons shaded per pixel: their shade (Mesh_Shade); 0 for all else
 	bool			areaAnchored;	// its drawing area moved with anchored packets (g_areaAnchored)
+	bool			kept;			// 2D past the display, cut at its drawing area in a wide view (PsyX_SetWideKeep2D)
 
 	u_short			startVertex;
 	u_short			numVerts;
@@ -83,6 +84,7 @@ void ClearSplits()
 	g_splits[0].texFormat = TF_NONE;
 	g_splits[0].depthMode = 0;
 	g_splits[0].shade = 0;
+	g_splits[0].kept = false;
 }
 
 // Is the drawing environment's area on the screen?
@@ -339,8 +341,29 @@ static int Anchored(const void* packet)
 
 // Sets g_anchorShift and g_anchorShiftY for a packet: the margins it is moved by, if anchored, or
 // the moved set's shift; and g_movedHidden
+// PsyX_SetMarginPackets: the packets a game draws into a wide view's margins on purpose, which
+// PsyX_SetWideKeep2D does not cut (g_marginPacket, for the packet being drawn)
+#define MARGIN_SLOTS 4
+static const char* g_marginStart[MARGIN_SLOTS];
+static const char* g_marginEnd[MARGIN_SLOTS];
+static bool g_marginPacket = false;
+
+extern "C" void PsyX_SetMarginPackets(int slot, const void* start, const void* end)
+{
+	if (slot < 0 || slot >= MARGIN_SLOTS)
+		return;
+	g_marginStart[slot] = (const char*)start;
+	g_marginEnd[slot] = (const char*)end;
+}
+
 static void AnchorShift(const void* packet)
 {
+	g_marginPacket = false;
+	for (int i = 0; i < MARGIN_SLOTS; i++)
+	{
+		if ((const char*)packet >= g_marginStart[i] && (const char*)packet < g_marginEnd[i])
+			g_marginPacket = true;
+	}
 	g_anchorShift = 0;
 	g_anchorShiftY = 0;
 	g_movedHidden = 0;
@@ -461,6 +484,10 @@ static float ThinLineKeep(float toward, float room)
 	return toward > 0.0f ? room : 0.0f;
 }
 
+// PsyX_SetWideKeep2D: what KeepSplit is told of the primitive being made besides its vertices
+static bool g_primWidened = false;		// widened to the margins (WidenEdges, WidenLine)
+static bool g_primProjected = false;	// a line between vertices the GTE projected (MakeLineArray)
+
 void MakeLineArray(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, ushort gteidx)
 {
 	const VERTTYPE dx = p1[0] - p0[0];
@@ -468,6 +495,16 @@ void MakeLineArray(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, ushort gteidx)
 
 	float ofsX, ofsY;
 	DrawEnvOffset(ofsX, ofsY);
+
+#if USE_SUBPIXEL_VERTICES
+	// a line of the 3D (a wireframe), which a wide view's margins show: an end where the GTE projected a vertex
+	if (GR_WideKeep2D())
+	{
+		float x, y, z;
+		if ((Subpixel_Find(p0[0], p0[1], &x, &y, &z) && z >= 0.0f) || (Subpixel_Find(p1[0], p1[1], &x, &y, &z) && z >= 0.0f))
+			g_primProjected = true;
+	}
+#endif
 
 	memset(vertex, 0, sizeof(GrVertex) * 4);
 
@@ -902,6 +939,63 @@ void MakeVertexRect(GrVertex* vertex, VERTTYPE* p0, short w, short h, ushort gte
 	ScreenCoordsToEmulator(vertex, 4);
 }
 
+// PsyX_SetWideKeep2D: in a wide view's drawing area that spans the display, which is not cut at its edges
+// so that the 3D reaches the margins, a 2D primitive (none of its corners projected) that reaches past the
+// display, and was not widened to the margins (WidenEdges, WidenLine), is cut at the area, as the console
+// cut it: its split is kept (GR_SetupClipMode). Called for each primitive once its vertices are made, at
+// g_vertexIndex, before they are counted: a split is started here when the primitive is kept and the
+// current split's is not, or the other way round
+static unsigned int g_keptCount = 0;	// since the start (PsyX_WideKeep2DCounts)
+static unsigned int g_widenedCount = 0;
+
+extern "C" void PsyX_WideKeep2DCounts(unsigned int* cut, unsigned int* widened)
+{
+	*cut = g_keptCount;
+	*widened = g_widenedCount;
+}
+
+static void KeepSplit(const GrVertex* vertex, int count)
+{
+	bool kept = false;
+	if (GR_WideKeep2D() && !g_primWidened && !g_marginPacket && ActiveAreaOnScreen())
+	{
+		const float w = (float)activeDispEnv.disp.w;
+		const float h = (float)activeDispEnv.disp.h;
+		bool projected = false, past = false;
+		for (int i = 0; i < count; i++)
+		{
+			if (vertex[i]._p0)
+				projected = true;
+			if (vertex[i].x < 0.0f || vertex[i].x > w || vertex[i].y < 0.0f || vertex[i].y > h)
+				past = true;
+		}
+		kept = past && !projected && !g_primProjected;
+	}
+	g_primProjected = false;
+	if (g_primWidened)
+		g_widenedCount++;
+	g_primWidened = false;
+	if (kept)
+		g_keptCount++;
+
+	GPUDrawSplit& cur = g_splits[g_splitIndex];
+	if (cur.kept == kept)
+		return;
+	if (cur.startVertex == g_vertexIndex)
+	{
+		cur.kept = kept;
+		return;
+	}
+	if (g_splitIndex + 1 >= MAX_DRAW_SPLITS)
+		return;
+	cur.numVerts = g_vertexIndex - cur.startVertex;
+	GPUDrawSplit& split = g_splits[++g_splitIndex];
+	split = cur;
+	split.kept = kept;
+	split.startVertex = g_vertexIndex;
+	split.numVerts = 0;
+}
+
 void MakeTexcoordQuad(GrVertex* vertex, unsigned char* uv0, unsigned char* uv1, unsigned char* uv2, unsigned char* uv3, short page, short clut, unsigned char dither)
 {
 	assert(uv0);
@@ -939,6 +1033,7 @@ void MakeTexcoordQuad(GrVertex* vertex, unsigned char* uv0, unsigned char* uv1, 
 	vertex[3].page = page;
 	vertex[3].clut = clut;
 	Trace_Texcoords(vertex, 4);
+	KeepSplit(vertex, 4);
 	/*
 	if (g_cfg_bilinearFiltering)
 	{
@@ -985,6 +1080,7 @@ void MakeTexcoordTriangle(GrVertex* vertex, unsigned char* uv0, unsigned char* u
 	vertex[2].page = page;
 	vertex[2].clut = clut;
 	Trace_Texcoords(vertex, 3);
+	KeepSplit(vertex, 3);
 	/*
 	if (g_cfg_bilinearFiltering)
 	{
@@ -1052,6 +1148,7 @@ void MakeTexcoordRect(GrVertex* vertex, unsigned char* uv, short page, short clu
 	}
 
 	Trace_Texcoords(vertex, 1);
+	KeepSplit(vertex, 4);
 }
 
 void MakeTexcoordLineZero(GrVertex* vertex, unsigned char dither)
@@ -1085,6 +1182,8 @@ void MakeTexcoordLineZero(GrVertex* vertex, unsigned char dither)
 	vertex[3].dither = dither;
 	vertex[3].page = 0;
 	vertex[3].clut = 0;
+
+	KeepSplit(vertex, 4);
 }
 
 // With a wide view (PsyX_SetWideView), an untextured shape none of whose corners was projected, drawn on
@@ -1109,6 +1208,8 @@ static void WidenEdges(GrVertex* vertex, int count)
 	const float h = (float)activeDispEnv.disp.h;
 	for (int i = 0; i < count; i++)
 	{
+		if ((m && (vertex[i].x <= 0.0f || vertex[i].x >= w)) || (r && (vertex[i].y <= 0.0f || vertex[i].y >= h)))
+			g_primWidened = true;
 		if (vertex[i].x <= 0.0f)
 			vertex[i].x -= m;
 		else if (vertex[i].x >= w)
@@ -1119,6 +1220,40 @@ static void WidenEdges(GrVertex* vertex, int count)
 			vertex[i].y += r;
 	}
 #endif
+}
+
+// PsyX_SetWideKeep2D: a horizontal line drawn to the display's left or right edge goes on to the margin's
+// edge, and a vertical one drawn to its top or bottom to the rows', as WidenEdges widens a shape: p0 and p1
+// (from left to right, or top to bottom: LineSwapSourceVerts) point at copies in w0 and w1 if so
+static void WidenLine(VERTTYPE*& p0, VERTTYPE*& p1, VERTTYPE* w0, VERTTYPE* w1)
+{
+	if (!GR_WideKeep2D() || g_anchorShift || g_anchorShiftY || !ActiveAreaOnScreen())
+		return;
+
+	float ofsX, ofsY;
+	DrawEnvOffset(ofsX, ofsY);
+	const int m = GR_WideMargin();
+	const int r = GR_TallMargin();
+	const float w = (float)activeDispEnv.disp.w;
+	const float h = (float)activeDispEnv.disp.h;
+	w0[0] = p0[0]; w0[1] = p0[1];
+	w1[0] = p1[0]; w1[1] = p1[1];
+	bool widened = false;
+	if (p0[1] == p1[1] && m)
+	{
+		if (p0[0] + ofsX <= 0.0f) { w0[0] -= m; widened = true; }
+		if (p1[0] + ofsX >= w - 1.0f) { w1[0] += m; widened = true; }
+	}
+	else if (p0[0] == p1[0] && r)
+	{
+		if (p0[1] + ofsY <= 0.0f) { w0[1] -= r; widened = true; }
+		if (p1[1] + ofsY >= h - 1.0f) { w1[1] += r; widened = true; }
+	}
+	if (!widened)
+		return;
+	p0 = w0;
+	p1 = w1;
+	g_primWidened = true;
 }
 
 void MakeTexcoordTriangleZero(GrVertex* vertex, unsigned char dither)
@@ -1147,6 +1282,7 @@ void MakeTexcoordTriangleZero(GrVertex* vertex, unsigned char dither)
 	vertex[2].clut = 0;
 
 	WidenEdges(vertex, 3);
+	KeepSplit(vertex, 3);
 }
 
 void MakeTexcoordQuadZero(GrVertex* vertex, unsigned char dither)
@@ -1182,6 +1318,7 @@ void MakeTexcoordQuadZero(GrVertex* vertex, unsigned char dither)
 	vertex[3].clut = 0;
 
 	WidenEdges(vertex, 4);
+	KeepSplit(vertex, 4);
 }
 
 void MakeColourNoShade(GrVertex* vertex, int n)
@@ -1370,6 +1507,7 @@ static void AddSplit(bool semiTrans, bool textured)
 	split.depthMode = g_splitDepth;
 	split.shade = g_splitShade;
 	split.areaAnchored = g_areaAnchored != 0;
+	split.kept = false;
 	split.drawenv = activeDrawEnv;
 	split.dispenv = activeDispEnv;
 	split.debugText = currentSplitDebugText;
@@ -1394,7 +1532,7 @@ void DrawSplit(const GPUDrawSplit& split)
 		GR_SetOverrideTextureSize(split.drawenv.tw.w, split.drawenv.tw.h);
 
 	const bool drawOnScreen = split.areaAnchored || DrawEnvOnScreen(split.drawenv, split.dispenv);
-	GR_SetupClipMode(&split.drawenv.clip, drawOnScreen);
+	GR_SetupClipMode(&split.drawenv.clip, drawOnScreen, split.kept);
 	GR_SetOffscreenState(&split.drawenv.clip, !drawOnScreen);
 
 	GR_SetBlendMode(split.blendMode);
@@ -1704,6 +1842,8 @@ static int ProcessFlatLines(P_TAG* polyTag)
 
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
 		LineSwapSourceVerts(p0, p1, c0, c1);
+		VERTTYPE wide0[2], wide1[2];
+		WidenLine(p0, p1, wide0, wide1);
 		MakeLineArray(firstVertex, p0, p1, gteIndex);
 		MakeTexcoordLineZero(firstVertex, 0);
 		MakeColourLine(firstVertex, shadeTexOn, c0, c1);
@@ -1871,6 +2011,8 @@ static int ProcessGouraudLines(P_TAG* polyTag)
 
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
 		LineSwapSourceVerts(p0, p1, c0, c1);
+		VERTTYPE wide0[2], wide1[2];
+		WidenLine(p0, p1, wide0, wide1);
 		MakeLineArray(firstVertex, p0, p1, gteIndex);
 		MakeTexcoordLineZero(firstVertex, 0);
 		MakeColourLine(firstVertex, shadeTexOn, c0, c1);

@@ -92,6 +92,7 @@ int framebuffer_need_update = 0;
 // size, with room for a wide view's margins at the display's sides, or its rows above and below it
 static void GR_UpdateScreenTarget();
 static void GR_BindScreen();
+static void GR_FillMargins();
 static void GR_ShowScreen();
 static void GR_ScreenRect(int x, int y, int w, int h, int* sx, int* sy, int* sw, int* sh);
 static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, GLbitfield mask);
@@ -470,6 +471,7 @@ void GR_BeginScene()
 	GR_UpdateScreenTarget();
 	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 	GR_ClearRect(0, 0, g_screenTargetWidth, g_screenTargetHeight, 0.0f, 0.0f, 0.0f, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+	GR_FillMargins();
 	GR_BindScreen();
 #endif
 
@@ -1314,6 +1316,21 @@ extern "C" void PsyX_SetWideView(int on)
 	g_wideView = on;
 }
 
+static int g_wideKeep2D = 0;
+static float g_marginFill[3] = { 0.0f, 0.0f, 0.0f };
+
+extern "C" void PsyX_SetWideKeep2D(int on)
+{
+	g_wideKeep2D = on != 0;
+}
+
+extern "C" void PsyX_SetMarginFill(unsigned char r, unsigned char g, unsigned char b)
+{
+	g_marginFill[0] = r / 255.0f;
+	g_marginFill[1] = g / 255.0f;
+	g_marginFill[2] = b / 255.0f;
+}
+
 int GR_WideMargin();
 int GR_TallMargin();
 
@@ -1374,6 +1391,12 @@ int GR_TallMargin()
 		return 0;
 
 	return GR_FillRows(activeDispEnv.disp.h);
+}
+
+// PsyX_SetWideKeep2D, where it does anything: with a wide view's margins
+int GR_WideKeep2D()
+{
+	return g_wideKeep2D && (GR_WideMargin() || GR_TallMargin());
 }
 
 // A display area's render target. It covers the area (x, y, w, h in VRAM) and margin columns at each
@@ -1843,6 +1866,33 @@ float GR_ScreenPixel(int vertical)
 	return 1.0f / (vertical ? g_screen->scaleY : g_screen->scaleX);
 }
 
+// PsyX_SetWideKeep2D: the wide view's margins about the display's area of the screen's render target (bound)
+// filled with the margins' colour, before the scene draws what extends there
+static void GR_FillMargins()
+{
+	if (!GR_WideKeep2D() || activeDispEnv.disp.w <= 0 || activeDispEnv.disp.h <= 0)
+		return;
+
+	const int m = GR_WideMargin();
+	const int r = GR_TallMargin();
+	const int dx = activeDispEnv.disp.x, dy = activeDispEnv.disp.y, dw = activeDispEnv.disp.w, dh = activeDispEnv.disp.h;
+	// the four bands about the display: left and right the display's height, above and below the whole width
+	const int bands[4][4] = {
+		{ dx - m, dy, m, dh },
+		{ dx + dw, dy, m, dh },
+		{ dx - m, dy - r, dw + 2 * m, r },
+		{ dx - m, dy + dh, dw + 2 * m, r },
+	};
+	for (int i = 0; i < 4; i++)
+	{
+		if (bands[i][2] <= 0 || bands[i][3] <= 0)
+			continue;
+		int x, y, w, h;
+		GR_ScreenRect(bands[i][0], bands[i][1], bands[i][2], bands[i][3], &x, &y, &w, &h);
+		GR_ClearRect(x, y, w, h, g_marginFill[0], g_marginFill[1], g_marginFill[2], GL_COLOR_BUFFER_BIT);
+	}
+}
+
 // Draws on screen from here on: to the display's area of the screen's render target, and a wide view's margins
 static void GR_BindScreen()
 {
@@ -2144,14 +2194,15 @@ void GR_Perspective3D(const float fov, const float width, const float height, co
 #endif
 }
 
-void GR_SetupClipMode(const RECT16* rect, int enable)
+void GR_SetupClipMode(const RECT16* rect, int enable, int kept)
 {
-	// [A] isinterlaced dirty hack for widescreen
-	const bool scissorOn = enable && (activeDispEnv.isinter ||
-		(	rect->x - activeDispEnv.disp.x > 0 ||
-			rect->y - activeDispEnv.disp.y > 0 ||
-			rect->w < activeDispEnv.disp.w - 1 ||
-			rect->h < activeDispEnv.disp.h - 1));
+	const bool spans = !(rect->x - activeDispEnv.disp.x > 0 ||
+		rect->y - activeDispEnv.disp.y > 0 ||
+		rect->w < activeDispEnv.disp.w - 1 ||
+		rect->h < activeDispEnv.disp.h - 1);
+	// [A] isinterlaced dirty hack for widescreen. With PsyX_SetWideKeep2D an area that spans the display is
+	// not cut, so that the 3D reaches the margins, but for its 2D past the display (kept), cut at the area
+	const bool scissorOn = enable && (GR_WideKeep2D() ? !spans || kept : activeDispEnv.isinter || !spans);
 
 	GR_SetScissorState(scissorOn);
 

@@ -207,6 +207,26 @@ extern void PsyX_Subpixel_Perspective(int on);
    the display alone */
 extern void PsyX_SetWideView(int on);
 
+/* A wide view of screens laid out for the display (a game's menus): the 2D keeps to the display, as
+   the console's screen cut it, and the margins show what extends there. On, with a wide view's
+   margins: each scene starts with the margins filled with PsyX_SetMarginFill's colour (black by
+   default); a drawing area that spans the display is not cut at its edges, so that what the GTE
+   projected (3D) is drawn into the margins, while a 2D primitive (none of its corners projected) that
+   reaches past the display is cut at the drawing area, as on the console; and a horizontal or
+   vertical line drawn to an edge of the display goes on to the margin's, as an untextured shape
+   drawn to an edge already does (a frame, a fill, a gradient). Off (the default), as before */
+extern void PsyX_SetWideKeep2D(int on);
+extern void PsyX_SetMarginFill(unsigned char r, unsigned char g, unsigned char b);
+
+/* With PsyX_SetWideKeep2D: the packets from start to end are what a game draws into the margins on
+   purpose (a pattern that goes on there), which are not cut; one range in each of 4 slots, an empty
+   one (start == end) for none */
+extern void PsyX_SetMarginPackets(int slot, const void* start, const void* end);
+
+/* With PsyX_SetWideKeep2D: the 2D primitives cut at the display's edges, and the lines and shapes
+   widened to the margins, since the start (a test's count) */
+extern void PsyX_WideKeep2DCounts(unsigned int* cut, unsigned int* widened);
+
 /* The console's dither on the polygons that have it (shaded ones, and textured ones in a drawing
    environment or a texture page that asks for it): 1, the default, adds its 4 by 4 pattern, a pixel
    of the screen's render target a cell; 0 draws them plain */
