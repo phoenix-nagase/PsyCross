@@ -444,6 +444,11 @@ static inline int Interp_Linear(const short* ring, u_int pos, u_int counter)
 // the windowed sinc's half, |x| from 0 to SINC_HALF samples, SINC_RES entries a sample
 static float s_sinc[SINC_HALF * SINC_RES + 2];
 
+// and its taps at 256 places between two samples and the next sample's, each row
+// normalised to a gain of 1: for a rate at or below the output's
+#define SINC_PHASES			256
+static float s_sincPoly[SINC_PHASES + 1][SINC_HALF * 2];
+
 static double BesselI0(double x)
 {
 	double sum = 1.0, term = 1.0;
@@ -481,6 +486,24 @@ static void Sinc_Init(void)
 	}
 
 	s_sinc[SINC_HALF * SINC_RES + 1] = 0.0f;
+
+	for (int p = 0; p <= SINC_PHASES; p++)
+	{
+		double sum = 0.0;
+
+		for (int k = -SINC_HALF + 1; k <= SINC_HALF; k++)
+		{
+			const double x = fabs(k - (double)p / SINC_PHASES) * SINC_RES;
+			const int j = (int)x;
+			const double w = j >= SINC_HALF * SINC_RES ? 0.0 : s_sinc[j] + (x - j) * (s_sinc[j + 1] - s_sinc[j]);
+
+			s_sincPoly[p][k + SINC_HALF - 1] = (float)w;
+			sum += w;
+		}
+
+		for (int k = 0; k < SINC_HALF * 2; k++)
+			s_sincPoly[p][k] = (float)(s_sincPoly[p][k] / sum);
+	}
 }
 
 static inline float Sinc_At(float x)
@@ -506,6 +529,23 @@ static inline int Sinc_Half(u_int step)
 static int Interp_Sinc(const short* ring, int mask, u_int at, float frac, float scale, int half)
 {
 	float acc = 0.0f, sum = 0.0f;
+
+	if (scale >= 1.0f)
+	{
+		// the rows about the place, between them by what is left
+		const float place = frac * SINC_PHASES;
+		const int p = (int)place;
+		const float f = place - p;
+		const float* r0 = s_sincPoly[p];
+		const float* r1 = s_sincPoly[p + 1];
+
+		for (int k = 0; k < SINC_HALF * 2; k++)
+			acc += (r0[k] + f * (r1[k] - r0[k])) * ring[(at + k - SINC_HALF + 1) & mask];
+
+		const int s = (int)lrintf(acc);
+
+		return s > 32767 ? 32767 : (s < -32768 ? -32768 : s);
+	}
 
 	for (int k = -half + 1; k <= half; k++)
 	{
