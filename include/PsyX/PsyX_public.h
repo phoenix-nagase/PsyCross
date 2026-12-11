@@ -223,9 +223,10 @@ extern void PsyX_SetMarginFill(unsigned char r, unsigned char g, unsigned char b
    one (start == end) for none */
 extern void PsyX_SetMarginPackets(int slot, const void* start, const void* end);
 
-/* With PsyX_SetWideKeep2D: the 2D primitives cut at the display's edges, and the lines and shapes
-   widened to the margins, since the start (a test's count) */
-extern void PsyX_WideKeep2DCounts(unsigned int* cut, unsigned int* widened);
+/* With PsyX_SetWideKeep2D, since the start (a test's counts): the 2D primitives cut at the display's
+   edges, the lines and shapes widened to the margins, and the primitives of the 3D drawn past the
+   display's edges */
+extern void PsyX_WideKeep2DCounts(unsigned int* cut, unsigned int* widened, unsigned int* projected);
 
 /* The console's dither on the polygons that have it (shaded ones, and textured ones in a drawing
    environment or a texture page that asks for it): 1, the default, adds its 4 by 4 pattern, a pixel

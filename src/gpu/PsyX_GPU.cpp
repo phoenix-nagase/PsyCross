@@ -947,17 +947,20 @@ void MakeVertexRect(GrVertex* vertex, VERTTYPE* p0, short w, short h, ushort gte
 // current split's is not, or the other way round
 static unsigned int g_keptCount = 0;	// since the start (PsyX_WideKeep2DCounts)
 static unsigned int g_widenedCount = 0;
+static unsigned int g_projectedCount = 0;
 
-extern "C" void PsyX_WideKeep2DCounts(unsigned int* cut, unsigned int* widened)
+extern "C" void PsyX_WideKeep2DCounts(unsigned int* cut, unsigned int* widened, unsigned int* projected)
 {
 	*cut = g_keptCount;
 	*widened = g_widenedCount;
+	*projected = g_projectedCount;
 }
 
 static void KeepSplit(const GrVertex* vertex, int count)
 {
 	bool kept = false;
-	if (GR_WideKeep2D() && !g_primWidened && !g_marginPacket && ActiveAreaOnScreen())
+	const bool keep = GR_WideKeep2D();
+	if (keep && !g_primWidened && !g_marginPacket && ActiveAreaOnScreen())
 	{
 		const float w = (float)activeDispEnv.disp.w;
 		const float h = (float)activeDispEnv.disp.h;
@@ -970,9 +973,11 @@ static void KeepSplit(const GrVertex* vertex, int count)
 				past = true;
 		}
 		kept = past && !projected && !g_primProjected;
+		if (past && (projected || g_primProjected))
+			g_projectedCount++;
 	}
 	g_primProjected = false;
-	if (g_primWidened)
+	if (g_primWidened && keep)
 		g_widenedCount++;
 	g_primWidened = false;
 	if (kept)
