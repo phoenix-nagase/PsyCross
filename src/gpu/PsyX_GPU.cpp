@@ -2352,7 +2352,14 @@ static int ProcessDrawEnvCode(const u_int code)
 		}
 		case 0x6:
 		{
-			eprintf("Mask setting: %08x\n", code);
+			// the mask bits are not drawn with: said once when a packet sets one (libgpu's SetDrawEnv sends
+			// both clear in every drawing environment, which needs nothing)
+			static bool maskSaid = false;
+			if ((code & 3) && !maskSaid)
+			{
+				eprintf("Mask setting: %08x (not drawn with; said once)\n", code);
+				maskSaid = true;
+			}
 			//MaskSetOR = (*cb & 1) ? 0x8000 : 0x0000;
 			//MaskEvalAND = (*cb & 2) ? 0x8000 : 0x0000;
 			break;
