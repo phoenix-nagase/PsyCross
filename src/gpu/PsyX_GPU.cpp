@@ -1546,6 +1546,15 @@ void DrawAllSplits()
 int ParsePrimitive(P_TAG* polyTag);
 static int ProcessDrawEnvCode(const u_int code);
 static void FlushDeferredMeshes();
+// A DR_ENV's fill of its clip area with the background colour (SetDrawEnv with isbg), the TILE after
+// its mask setting, which the game draws first in a frame: as wide as a wide view (WidenEdges), so that no
+// earlier frame is left where the frame's own drawing does not reach (a see-through texture's holes)
+static unsigned int g_envFills = 0;		// since the start (PsyX_EnvFillCount)
+
+extern "C" unsigned int PsyX_EnvFillCount(void)
+{
+	return g_envFills;
+}
 
 void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 {
@@ -1589,6 +1598,7 @@ void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 				// the packet's anchor, for its environment codes too (ParsePrimitive sets it for the rest)
 				AnchorShift(reinterpret_cast<void*>(basePacket));
 				int primLength = 0;
+				int afterMask = 0; // the last command was a mask setting (E6), as in a DR_ENV before its fill
 #if USE_EXTENDED_PRIM_POINTERS
 				while (currentPacket < endPacket)
 				{
@@ -1619,7 +1629,12 @@ void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 					else if ((code >> 24) >= 0xE1 && (code >> 24) <= 0xE6)
 						primLength = ProcessDrawEnvCode(code);
 					else
+					{
+						if (afterMask && ((code >> 24) & 0xFD) == 0x60)
+							g_envFills++;
 						primLength = ParsePrimitive(reinterpret_cast<P_TAG*>(currentPacket));
+					}
+					afterMask = (code >> 24) == 0xE6;
 
 					if (primLength == 0 || primLength > words)
 					{

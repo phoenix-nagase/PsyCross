@@ -264,6 +264,11 @@ extern void PsyX_SetSharp2D(int on);
 extern int PsyX_Sharp2DAvailable(void);
 extern unsigned int PsyX_Sharp2DCount(void);
 
+/* The drawing environments' fills of their clip area with the background colour drawn since the start
+   (SetDrawEnv with isbg: the TILE after the mask setting in a DR_ENV, as the console's libgpu builds it;
+   with a wide view, as wide as it, as any shape drawn to the display's edges) */
+extern unsigned int PsyX_EnvFillCount(void);
+
 /* The columns the wide view adds on each side of the display now (0 without one): a game culls
    what it projects past -margin and width + margin */
 extern int PsyX_GetWideMargin(void);

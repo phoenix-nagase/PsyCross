@@ -355,17 +355,34 @@ DRAWENV* SetDefDrawEnv(DRAWENV* env, int x, int y, int w, int h)//(F)
 	return env;
 }
 
+// As the console's libgpu builds it: the clip area, the offset, the drawing mode, the texture window and
+// the mask (E6, cleared), then with isbg a TILE of the background colour over the clip area, given
+// relative to the offset as primitives are; its width and height at most 1023 and 511
 void SetDrawEnv(DR_ENV* dr_env, DRAWENV* env)
 {
+	int len = 6;
+
 	dr_env->code[0] = ((env->clip.y & 0x3FF) << 10) | env->clip.x & 0x3FF | 0xE3000000;
 	dr_env->code[1] = (((env->clip.y + env->clip.h - 1) & 0x3FF) << 10) | (env->clip.x + env->clip.w - 1) & 0x3FF | 0xE4000000;
 	dr_env->code[2] = ((env->ofs[1] & 0x3FF) << 11) | env->ofs[0] & 0x7FF | 0xE5000000;
-	dr_env->code[3] = 32 * (((256 - env->tw.h) >> 3) & 0x1F) | ((256 - env->tw.w) >> 3) & 0x1F | (((env->tw.y >> 3) & 0x1F) << 15) | (((env->tw.x >> 3) & 0x1F) << 10) | 0xE2000000;
-	dr_env->code[4] = ((env->dtd != 0) << 9) | ((env->dfe != 0) << 10) | env->tpage & 0x1FF | 0xE1000000;
+	dr_env->code[3] = ((env->dtd != 0) << 9) | ((env->dfe != 0) << 10) | env->tpage & 0x1FF | 0xE1000000;
+	dr_env->code[4] = 32 * (((256 - env->tw.h) >> 3) & 0x1F) | ((256 - env->tw.w) >> 3) & 0x1F | (((env->tw.y >> 3) & 0x1F) << 15) | (((env->tw.x >> 3) & 0x1F) << 10) | 0xE2000000;
+	dr_env->code[5] = 0xE6000000;
 
-	// TODO: add missing logic when env->isbg != 0
+	if (env->isbg)
+	{
+		const int w = env->clip.w < 0 ? 0 : env->clip.w > 1023 ? 1023 : env->clip.w;
+		const int h = env->clip.h < 0 ? 0 : env->clip.h > 511 ? 511 : env->clip.h;
+		const int x = env->clip.x - env->ofs[0];
+		const int y = env->clip.y - env->ofs[1];
 
-	setlen(dr_env, 5);
+		dr_env->code[6] = 0x60000000 | (env->b0 << 16) | (env->g0 << 8) | env->r0;
+		dr_env->code[7] = (x & 0xFFFF) | (y << 16);
+		dr_env->code[8] = (w & 0xFFFF) | (h << 16);
+		len = 9;
+	}
+
+	setlen(dr_env, len);
 }
 
 void SetDrawMode(DR_MODE* p, int dfe, int dtd, int tpage, RECT16* tw)
