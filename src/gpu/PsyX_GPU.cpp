@@ -1212,6 +1212,8 @@ void MakeTexcoordLineZero(GrVertex* vertex, unsigned char dither)
 // screen (a clear, a sky, a fade over the frame), has the corners at or past the display's edges moved out
 // by the margins, so it covers them as it covered the display. The 3D scene needs nothing: its polygons
 // are projected past the edges as they are
+#define WIDEN_LEAST	8.0f	// the console's pixels a shape spans along a side to be widened along it
+
 static void WidenEdges(GrVertex* vertex, int count)
 {
 #if USE_SUBPIXEL_VERTICES
@@ -1228,18 +1230,37 @@ static void WidenEdges(GrVertex* vertex, int count)
 
 	const float w = (float)activeDispEnv.disp.w;
 	const float h = (float)activeDispEnv.disp.h;
+	// PsyX_SetWideKeep2D: a shape goes on to the margins only along a side it is a fill along, not a thin
+	// bar at the display's edge (a frame's or a grid's line: two pixels wide at the right edge, which would
+	// become a block as wide as the margin)
+	int across = m, down = r;
+	if (GR_WideKeep2D())
+	{
+		float x0 = vertex[0].x, x1 = vertex[0].x, y0 = vertex[0].y, y1 = vertex[0].y;
+		for (int i = 1; i < count; i++)
+		{
+			x0 = vertex[i].x < x0 ? vertex[i].x : x0;
+			x1 = vertex[i].x > x1 ? vertex[i].x : x1;
+			y0 = vertex[i].y < y0 ? vertex[i].y : y0;
+			y1 = vertex[i].y > y1 ? vertex[i].y : y1;
+		}
+		if (x1 - x0 < WIDEN_LEAST)
+			across = 0;
+		if (y1 - y0 < WIDEN_LEAST)
+			down = 0;
+	}
 	for (int i = 0; i < count; i++)
 	{
-		if ((m && (vertex[i].x <= 0.0f || vertex[i].x >= w)) || (r && (vertex[i].y <= 0.0f || vertex[i].y >= h)))
+		if ((across && (vertex[i].x <= 0.0f || vertex[i].x >= w)) || (down && (vertex[i].y <= 0.0f || vertex[i].y >= h)))
 			g_primWidened = true;
 		if (vertex[i].x <= 0.0f)
-			vertex[i].x -= m;
+			vertex[i].x -= across;
 		else if (vertex[i].x >= w)
-			vertex[i].x += m;
+			vertex[i].x += across;
 		if (vertex[i].y <= 0.0f)
-			vertex[i].y -= r;
+			vertex[i].y -= down;
 		else if (vertex[i].y >= h)
-			vertex[i].y += r;
+			vertex[i].y += down;
 	}
 #endif
 }
