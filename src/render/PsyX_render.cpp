@@ -691,11 +691,12 @@ GLint u_texelSizeLoc;
 	"	}\n"
 // A depth-tested mesh's fragment (PsyX_Mesh_Depth) writes its depth: the logarithm of the vertex's
 // depth (the reciprocal of gl_FragCoord.w, which runs evenly across the polygon on the screen) times
-// v_depth, 1 to 65536 units over the buffer's range, so that a step of a 24-bit buffer is the same
+// v_depth, 1 to 262144 units over the buffer's range (four times the console's 16-bit depths, for a
+// game drawn further out than the console draws it), so that a step of a 24-bit buffer is the same
 // part of the depth, under a millionth, near and far. A line's or a point's vertices are not
 // homogeneous (gl_FragCoord.w is 1) and v_depth is the depth itself
 #	define GPU_MESH_DEPTH \
-	"		gl_FragDepth = clamp(log2(max(v_depth / gl_FragCoord.w, 1.0)) / 16.0, 0.0, 1.0);\n"
+	"		gl_FragDepth = clamp(log2(max(v_depth / gl_FragCoord.w, 1.0)) / 18.0, 0.0, 1.0);\n"
 #	define MESH_DEPTH_AVAILABLE 1
 #else
 #	define GPU_AVERAGED_SAMPLE \
