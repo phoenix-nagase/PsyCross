@@ -1001,6 +1001,8 @@ static void KeepSplit(const GrVertex* vertex, int count)
 	split.numVerts = 0;
 }
 
+static void WidenEdges(GrVertex* vertex, int count);
+
 void MakeTexcoordQuad(GrVertex* vertex, unsigned char* uv0, unsigned char* uv1, unsigned char* uv2, unsigned char* uv3, short page, short clut, unsigned char dither)
 {
 	assert(uv0);
@@ -1038,6 +1040,21 @@ void MakeTexcoordQuad(GrVertex* vertex, unsigned char* uv0, unsigned char* uv1, 
 	vertex[3].page = page;
 	vertex[3].clut = clut;
 	Trace_Texcoords(vertex, 4);
+	// PsyX_SetWideKeep2D: a quad textured from one texel (its coordinates no further apart than one) is a
+	// plain fill, which a wide view's margins go on with as an untextured shape's (WidenEdges)
+	if (GR_WideKeep2D())
+	{
+		int u0 = 255, u1 = 0, v0 = 255, v1 = 0;
+		for (int i = 0; i < 4; i++)
+		{
+			u0 = vertex[i].u < u0 ? vertex[i].u : u0;
+			u1 = vertex[i].u > u1 ? vertex[i].u : u1;
+			v0 = vertex[i].v < v0 ? vertex[i].v : v0;
+			v1 = vertex[i].v > v1 ? vertex[i].v : v1;
+		}
+		if (u1 - u0 <= 1 && v1 - v0 <= 1)
+			WidenEdges(vertex, 4);
+	}
 	KeepSplit(vertex, 4);
 	/*
 	if (g_cfg_bilinearFiltering)
