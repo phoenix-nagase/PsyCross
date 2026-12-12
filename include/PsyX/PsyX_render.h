@@ -100,9 +100,12 @@
 #endif
 */
 
+// VRAM's texture: a 16-bit word of VRAM a texel, its two bytes the texel's two channels. Eight bits each
+// (they were 32-bit floats: four times the memory and the texture cache's room for the same bytes, where the
+// averaged far textures look up to 64 texels a pixel)
 #if defined(RENDERER_OGL)
 #	define VRAM_FORMAT            GL_RG
-#	define VRAM_INTERNAL_FORMAT   GL_RG32F
+#	define VRAM_INTERNAL_FORMAT   GL_RG8
 #elif defined(RENDERER_OGLES)
 #	define VRAM_FORMAT            GL_LUMINANCE_ALPHA
 #	define VRAM_INTERNAL_FORMAT   GL_LUMINANCE_ALPHA

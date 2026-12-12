@@ -109,6 +109,12 @@ static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, 
 extern GLuint g_glScreenFramebuffer;
 static int g_screenTargetWidth = 0, g_screenTargetHeight = 0;
 
+// The screen's multisampled target resolved last (GR_ResolveScreen), and nothing drawn since: a frame's
+// shown part is resolved to show it, and its display area again to store it, with nothing between
+static bool g_screenResolved = false;
+static GLuint g_screenResolvedTarget;
+static int g_screenResolvedRect[4];
+
 #if defined(__EMSCRIPTEN__) || defined(__RPI__) || defined(__ANDROID__)
 #if defined(RENDERER_OGL)
 #error It should not be enabled
@@ -467,6 +473,7 @@ static void GR_FrameTimeBegin();
 void GR_BeginScene()
 {
 	g_lastBoundTexture = 0;
+	g_screenResolved = false;
 	GR_FrameTimeBegin();
 
 #if USE_OPENGL
@@ -1472,6 +1479,7 @@ static int GR_MaxTargetSide()
 // depth or scissor test; the state PsyCross keeps track of is put back after
 static void GR_DrawScreenTexture(TextureID texture, float u, float v, float w, float h)
 {
+	g_screenResolved = false;
 	if (g_PreviousScissorState)
 		glDisable(GL_SCISSOR_TEST);
 	if (g_PreviousBlendMode != BM_NONE)
@@ -1511,6 +1519,7 @@ static void GR_DrawScreenTexture(TextureID texture, float u, float v, float w, f
 // Clears a rectangle of the bound framebuffer, in its pixels, whatever the scissor state
 static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, GLbitfield mask)
 {
+	g_screenResolved = false;
 	if (!g_PreviousScissorState)
 		glEnable(GL_SCISSOR_TEST);
 	glScissor(x, y, w, h);
@@ -1551,6 +1560,17 @@ static void GR_ResolveScreen(int x, int y, int w, int h)
 	if (y + h > g_screenTargetHeight) h = g_screenTargetHeight - y;
 	if (w <= 0 || h <= 0)
 		return;
+
+	const int* r = g_screenResolvedRect;
+	if (g_screenResolved && g_screenResolvedTarget == g_glScreenFramebuffer &&
+		x >= r[0] && y >= r[1] && x + w <= r[0] + r[2] && y + h <= r[1] + r[3])
+		return;
+	g_screenResolved = true;
+	g_screenResolvedTarget = g_glScreenFramebuffer;
+	g_screenResolvedRect[0] = x;
+	g_screenResolvedRect[1] = y;
+	g_screenResolvedRect[2] = w;
+	g_screenResolvedRect[3] = h;
 
 	// a blit is cut by the scissor
 	if (g_PreviousScissorState)
@@ -1729,6 +1749,7 @@ static void GR_ScreenFromVRAM(const ScreenTarget* t)
 // double-buffered display does. A target no display has used for a while is let go
 static void GR_UpdateScreenTarget()
 {
+	g_screenResolved = false;
 	g_screenScene++;
 
 	int x = activeDispEnv.disp.x, y = activeDispEnv.disp.y, w = activeDispEnv.disp.w, h = activeDispEnv.disp.h;
@@ -1931,6 +1952,7 @@ static SceneBase g_sceneBases[SCENE_BASES];
 // does the same.
 static void GR_BlitWhole(GLuint from, GLuint to, TextureID toTexture, int w, int h)
 {
+	g_screenResolved = false;
 	if (g_PreviousScissorState)
 		glDisable(GL_SCISSOR_TEST);
 #if SCREEN_MULTISAMPLE
@@ -2514,6 +2536,7 @@ void GR_ClearVRAM(int x, int y, int w, int h, unsigned char r, unsigned char g, 
 // target's room on those sides too (a wide view's margins belong to their display)
 void GR_Clear(int x, int y, int w, int h, unsigned char r, unsigned char g, unsigned char b)
 {
+	g_screenResolved = false;
 #if USE_OPENGL
 	GLint bound = 0;
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
@@ -3461,6 +3484,10 @@ void GR_UpdateVertexBuffer(const GrVertex* vertices, int num_vertices)
 	GR_BindVertexBuffer();
 
 #if USE_OPENGL
+	// the buffer's storage given up first (orphaned): the GL gives fresh storage for these vertices and
+	// keeps the old for the draws not yet done, rather than waiting for them (a frame draws a few tables
+	// into the two buffers, the GPU still drawing the last)
+	glBufferData(GL_ARRAY_BUFFER, sizeof(GrVertex) * MAX_VERTEX_BUFFER_SIZE, NULL, GL_DYNAMIC_DRAW);
 	glBufferSubData(GL_ARRAY_BUFFER, 0, num_vertices * sizeof(GrVertex), vertices);
 #else
 #error
@@ -3470,6 +3497,7 @@ void GR_UpdateVertexBuffer(const GrVertex* vertices, int num_vertices)
 void GR_DrawTriangles(int start_vertex, int triangles)
 {
 	g_frameCost.draws++;
+	g_screenResolved = false;
 #if USE_OPENGL
 	glDrawArrays(GL_TRIANGLES, start_vertex, triangles * 3);
 #else
