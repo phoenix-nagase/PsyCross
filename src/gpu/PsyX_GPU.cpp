@@ -245,14 +245,19 @@ void Moved_NextScene(void)
 	Depth_NextScene();
 }
 
-// The nudged packets (PsyX_Nudge_Add): two sets as the moved ones are, the one being built and the one
-// drawn, each an open-addressed table of packets with their parts of a pixel
+// The nudged packets (PsyX_Nudge_Add, PsyX_Nudge_Corner): two sets as the moved ones are, the one
+// being built and the one drawn, each an open-addressed table of packets with their parts of a pixel,
+// and up to four corners' own, each known by its place in the packet
 #define NUDGE_BITS	10
+#define NUDGE_CORNERS	4
 
 typedef struct
 {
 	const void* packets[1 << NUDGE_BITS];
 	float dx[1 << NUDGE_BITS], dy[1 << NUDGE_BITS];
+	unsigned char corners[1 << NUDGE_BITS];
+	unsigned short cornerAt[1 << NUDGE_BITS][NUDGE_CORNERS];
+	float cornerX[1 << NUDGE_BITS][NUDGE_CORNERS], cornerY[1 << NUDGE_BITS][NUDGE_CORNERS];
 	int count;
 } NudgeSet;
 
@@ -260,10 +265,36 @@ static NudgeSet g_nudges[2];
 static int g_nudgeBuilt = 0;		// the set PsyX_Nudge_Add fills
 static NudgeSet* g_nudgeDrawn;		// the set of what is drawn now, or NULL
 static float g_nudgeX, g_nudgeY;	// the packet being parsed: the part of a pixel it is drawn off by
+// and its corners' own: how many, where in the packet, and their parts
+static const char* g_nudgePacket;
+static int g_nudgeCorners;
+static unsigned short g_nudgeCornerAt[NUDGE_CORNERS];
+static float g_nudgeCornerX[NUDGE_CORNERS], g_nudgeCornerY[NUDGE_CORNERS];
 
 static inline unsigned int NudgeSlot(const void* packet)
 {
 	return (unsigned int)(((uintptr_t)packet >> 2) * 0x9E3779B1u) >> (32 - NUDGE_BITS);
+}
+
+// The packet's slot in the set being built, taken if new; -1 for a full run (drawn at its whole pixels)
+static int NudgeTake(const void* packet)
+{
+	NudgeSet* set = &g_nudges[g_nudgeBuilt];
+	unsigned int slot = NudgeSlot(packet);
+	for (int i = 0; i < 64; i++, slot = (slot + 1) & ((1 << NUDGE_BITS) - 1))
+	{
+		if (set->packets[slot] && set->packets[slot] != packet)
+			continue;
+		if (!set->packets[slot])
+		{
+			set->count++;
+			set->packets[slot] = packet;
+			set->dx[slot] = set->dy[slot] = 0.0f;
+			set->corners[slot] = 0;
+		}
+		return (int)slot;
+	}
+	return -1;
 }
 
 void PsyX_Nudge_Add(const void* packet, float dx, float dy)
@@ -272,19 +303,53 @@ void PsyX_Nudge_Add(const void* packet, float dx, float dy)
 	if (!packet)
 		return;
 
-	unsigned int slot = NudgeSlot(packet);
-	for (int i = 0; i < 64; i++, slot = (slot + 1) & ((1 << NUDGE_BITS) - 1))
-	{
-		if (set->packets[slot] && set->packets[slot] != packet)
-			continue;
-		if (!set->packets[slot])
-			set->count++;
-		set->packets[slot] = packet;
-		set->dx[slot] = dx;
-		set->dy[slot] = dy;
+	const int slot = NudgeTake(packet);
+	if (slot < 0)
 		return;
+	set->dx[slot] = dx;
+	set->dy[slot] = dy;
+}
+
+extern "C" void PsyX_Nudge_Corner(const void* packet, const void* corner, float dx, float dy)
+{
+	NudgeSet* set = &g_nudges[g_nudgeBuilt];
+	if (!packet || !corner)
+		return;
+	const ptrdiff_t at = (const char*)corner - (const char*)packet;
+	if (at <= 0 || at > 0xFFFF)
+		return;
+
+	const int slot = NudgeTake(packet);
+	if (slot < 0)
+		return;
+	int k;
+	for (k = 0; k < set->corners[slot] && set->cornerAt[slot][k] != at; k++)
+		;
+	if (k == NUDGE_CORNERS)
+		return;
+	if (k == set->corners[slot])
+		set->corners[slot]++;
+	set->cornerAt[slot][k] = (unsigned short)at;
+	set->cornerX[slot][k] = dx;
+	set->cornerY[slot][k] = dy;
+}
+
+// The part of a pixel further the corner at p of the packet being parsed is drawn, besides the
+// packet's (PsyX_Nudge_Corner), added to x and y
+static inline void CornerNudge(const VERTTYPE* p, float& x, float& y)
+{
+	if (!g_nudgeCorners)
+		return;
+	const ptrdiff_t at = (const char*)p - g_nudgePacket;
+	for (int k = 0; k < g_nudgeCorners; k++)
+	{
+		if (g_nudgeCornerAt[k] == at)
+		{
+			x += g_nudgeCornerX[k];
+			y += g_nudgeCornerY[k];
+			return;
+		}
 	}
-	// a full run: the packet is drawn at its whole pixels
 }
 
 // A display's scene ends: the set built for the frame it showed is drawn from now on
@@ -310,6 +375,8 @@ static void Nudge_NextScene(void)
 static void NudgeFind(const void* packet)
 {
 	g_nudgeX = g_nudgeY = 0.0f;
+	g_nudgeCorners = 0;
+	g_nudgePacket = (const char*)packet;
 	if (!g_nudgeDrawn)
 		return;
 
@@ -320,6 +387,13 @@ static void NudgeFind(const void* packet)
 		{
 			g_nudgeX = g_nudgeDrawn->dx[slot];
 			g_nudgeY = g_nudgeDrawn->dy[slot];
+			g_nudgeCorners = g_nudgeDrawn->corners[slot];
+			for (int k = 0; k < g_nudgeCorners; k++)
+			{
+				g_nudgeCornerAt[k] = g_nudgeDrawn->cornerAt[slot][k];
+				g_nudgeCornerX[k] = g_nudgeDrawn->cornerX[slot][k];
+				g_nudgeCornerY[k] = g_nudgeDrawn->cornerY[slot][k];
+			}
 			return;
 		}
 		if (!g_nudgeDrawn->packets[slot])
@@ -472,8 +546,18 @@ extern "C" void PsyX_Packet_Offset(const void* packet, float* dx, float* dy, int
 	{
 		if (nudges->packets[slot] == packet)
 		{
+			// and the first corner's own
+			const ptrdiff_t first = (const char*)&((const LINE_F2*)packet)->x0 - (const char*)packet;
 			*dx = nudges->dx[slot];
 			*dy = nudges->dy[slot];
+			for (int k = 0; k < nudges->corners[slot]; k++)
+			{
+				if (nudges->cornerAt[slot][k] == first)
+				{
+					*dx += nudges->cornerX[slot][k];
+					*dy += nudges->cornerY[slot][k];
+				}
+			}
 			break;
 		}
 	}
@@ -746,6 +830,18 @@ void MakeLineArray(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, ushort gteidx)
 		vertex[3].x = vertex[0].x + 1;
 		vertex[3].y = vertex[0].y;
 	} // TODO diagonal line alignment
+
+	// each end its own part of a pixel further (PsyX_Nudge_Corner): the corners 0 and 3 are p0's end
+	if (g_nudgeCorners)
+	{
+		float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
+		CornerNudge(p0, ax, ay);
+		CornerNudge(p1, bx, by);
+		vertex[0].x += ax; vertex[0].y += ay;
+		vertex[3].x += ax; vertex[3].y += ay;
+		vertex[1].x += bx; vertex[1].y += by;
+		vertex[2].x += bx; vertex[2].y += by;
+	}
 
 #if USE_PGXP
 	vertex[0].scr_h = vertex[1].scr_h = vertex[2].scr_h = vertex[3].scr_h = 0.0f;
@@ -1028,6 +1124,10 @@ void MakeVertexTriangle(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, VERTTYPE* 
 	vertex[2].x = p2[0] + ofsX;
 	vertex[2].y = p2[1] + ofsY;
 
+	CornerNudge(p0, vertex[0].x, vertex[0].y);
+	CornerNudge(p1, vertex[1].x, vertex[1].y);
+	CornerNudge(p2, vertex[2].x, vertex[2].y);
+
 #if USE_SUBPIXEL_VERTICES
 	g_subpixelOther = 0;
 #endif
@@ -1067,6 +1167,11 @@ void MakeVertexQuad(GrVertex* vertex, VERTTYPE* p0, VERTTYPE* p1, VERTTYPE* p2, 
 
 	vertex[3].x = p3[0] + ofsX;
 	vertex[3].y = p3[1] + ofsY;
+
+	CornerNudge(p0, vertex[0].x, vertex[0].y);
+	CornerNudge(p1, vertex[1].x, vertex[1].y);
+	CornerNudge(p2, vertex[2].x, vertex[2].y);
+	CornerNudge(p3, vertex[3].x, vertex[3].y);
 
 #if USE_SUBPIXEL_VERTICES
 	g_subpixelOther = 0;

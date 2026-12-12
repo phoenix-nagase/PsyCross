@@ -399,9 +399,16 @@ extern void PsyX_Moved_Add(const void* packet);
    scene that frame's display ends, until the next ends */
 extern void PsyX_Nudge_Add(const void* packet, float dx, float dy);
 
+/* A corner of a packet drawn a part of a pixel further than the packet's nudge puts it: a HUD's
+   line or polygon turned and placed by the game at whole pixels, each corner drawn where it falls
+   between them. corner: the address of the corner's x in the packet (x0, x1, ...), up to four a
+   packet; dx, dy as PsyX_Nudge_Add's. For the frame being built, as a nudge is */
+extern void PsyX_Nudge_Corner(const void* packet, const void* corner, float dx, float dy);
+
 /* Where a packet of the frame being built is drawn from its own places, in the console's pixels:
    its moved set's columns and rows (unless an anchor's range holds it), else its anchor's margins,
-   and its nudge; hidden, whether its moved set is not drawn. For a game's logs and tests */
+   and its nudge, with its first corner's own; hidden, whether its moved set is not drawn. For a
+   game's logs and tests */
 extern void PsyX_Packet_Offset(const void* packet, float* dx, float* dy, int* hidden);
 
 /* The picture kept to its aspect in the window, with black bars where it does not fill it: 4:3,
