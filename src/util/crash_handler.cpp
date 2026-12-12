@@ -5,6 +5,9 @@
 #include <tchar.h>
 #include <stdio.h>
 
+// virtual time is for tests: nobody is there to close a dialog (PsyX_main.cpp)
+extern int g_virtualTime;
+
 typedef BOOL(WINAPI *MINIDUMPWRITEDUMP)(HANDLE hProcess, DWORD dwPid, HANDLE hFile, MINIDUMP_TYPE DumpType, CONST PMINIDUMP_EXCEPTION_INFORMATION ExceptionParam, CONST PMINIDUMP_USER_STREAM_INFORMATION UserStreamParam, CONST PMINIDUMP_CALLBACK_INFORMATION CallbackParam);
 
 
@@ -146,7 +149,10 @@ LONG WINAPI unhandled_handler(struct _EXCEPTION_POINTERS* exceptionInfo)
 			pName, pRecord->ExceptionCode, pRecord->ExceptionAddress, g_appNameStr);
 	}
 
-	MessageBoxA(NULL, tmp, "Unhandled exception!", MB_OK | MB_ICONERROR);
+	if (!g_virtualTime)
+		MessageBoxA(NULL, tmp, "Unhandled exception!", MB_OK | MB_ICONERROR);
+	else
+		fprintf(stderr, "%s\n", tmp);
 	
 	CreateMiniDump(exceptionInfo);
 	
@@ -161,7 +167,10 @@ static _purecall_handler oldPureCall = NULL;
 
 void pure_call_handler()
 {
-	MessageBoxA(NULL, "Pure virtual function call", "FATAL ERROR", MB_OK | MB_ICONERROR);
+	if (!g_virtualTime)
+		MessageBoxA(NULL, "Pure virtual function call", "FATAL ERROR", MB_OK | MB_ICONERROR);
+	else
+		fprintf(stderr, "Pure virtual function call\n");
 }
 
 void InstallExceptionHandler()
