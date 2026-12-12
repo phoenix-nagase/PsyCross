@@ -27,6 +27,8 @@ void Trace_Corners(const GrVertex* vertex, const unsigned long long* id, int cou
 void Trace_End(P_TAG* tag);
 // The same for a polygon that is not a console's packet (a mesh's): its code and its texture's word
 void Trace_EndPolygon(int code, unsigned int texture);
+// The polygon being made is drawn by its depths (PsyX_Depth_Add): its line's perspective 2
+void Trace_Depth(void);
 
 // A primitive's line as numbers (PsyX_Between_*: a scene drawn again with its primitives moved writes
 // their lines again from them)

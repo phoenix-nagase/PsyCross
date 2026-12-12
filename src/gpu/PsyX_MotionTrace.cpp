@@ -9,9 +9,10 @@
 //   P list code texture persp corners x y id ...
 //                             a primitive: the display list it was drawn from (PsyX_Trace_List), its GPU
 //                             code, its texture (its first corner's place in it with its palette, its
-//                             second's with its page; 0 untextured), 1 if drawn in perspective, and for
-//                             each corner its place in the drawing area's pixels and the projected
-//                             vertex it was drawn at, group:object:vertex in hex, or - for none; then,
+//                             second's with its page; 0 untextured), 1 if drawn in perspective (2 if by
+//                             its depths too, PsyX_Depth_Add), and for each corner its place in the
+//                             drawing area's pixels and the projected vertex it was drawn at,
+//                             group:object:vertex in hex, or - for none; then,
 //                             for a textured one, its texture page and palette (the GPU's words, in hex)
 //                             and for each corner its place in the texture, u and v, and its depth for
 //                             the texture's perspective (0 for none); a sprite's corner is its top left
@@ -57,6 +58,7 @@ static unsigned int g_traceGroup = 0, g_traceObject = 0, g_traceVertex = 0;
 static int g_traceCorners;
 static float g_traceX[TRACE_CORNERS], g_traceY[TRACE_CORNERS];
 static int g_tracePersp;
+static int g_traceDepth;	// the polygon is drawn by its depths (Trace_Depth)
 static unsigned long long g_traceId[TRACE_CORNERS];
 static float g_traceW[TRACE_CORNERS];
 static int g_traceTexcoords;
@@ -194,6 +196,12 @@ void Trace_Begin(P_TAG* tag)
 	g_traceCorners = 0;
 	g_traceTexcoords = 0;
 	g_tracePersp = 1;
+	g_traceDepth = 0;
+}
+
+void Trace_Depth(void)
+{
+	g_traceDepth = 1;
 }
 
 void Trace_Corners(const GrVertex* vertex, const unsigned long long* id, int count)
@@ -300,7 +308,7 @@ void Trace_EndPolygon(int code, unsigned int texture)
 	p.list = g_traceList;
 	p.code = code;
 	p.texture = texture;
-	p.persp = g_tracePersp;
+	p.persp = g_tracePersp ? (g_traceDepth ? 2 : 1) : 0;
 	p.corners = g_traceCorners;
 	p.texcoords = g_traceTexcoords == g_traceCorners;
 	p.page = g_tracePage;

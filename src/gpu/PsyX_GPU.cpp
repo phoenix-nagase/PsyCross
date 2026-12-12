@@ -214,6 +214,7 @@ void PsyX_Moved_Add(const void* packet)
 }
 
 static void Nudge_NextScene(void);
+static void Depth_NextScene(void);
 
 // A display's scene ends: the set built for the frame it showed is drawn from now on
 void Moved_NextScene(void)
@@ -230,6 +231,7 @@ void Moved_NextScene(void)
 		g_movedDrawn = NULL;
 	}
 	Nudge_NextScene();
+	Depth_NextScene();
 }
 
 // The nudged packets (PsyX_Nudge_Add): two sets as the moved ones are, the one being built and the one
@@ -314,6 +316,99 @@ static void NudgeFind(const void* packet)
 	}
 }
 
+// The packets drawn by their depths (PsyX_Depth_Add): two sets as the moved ones are, the one being
+// built and the one drawn, each an open-addressed table of packets with their depth tests and nearers
+#define DEPTH_BITS	12
+
+typedef struct
+{
+	const void* packets[1 << DEPTH_BITS];
+	unsigned char mode[1 << DEPTH_BITS];
+	float nearer[1 << DEPTH_BITS];
+	int count;
+} DepthSet;
+
+static DepthSet g_depths[2];
+static int g_depthBuilt = 0;		// the set PsyX_Depth_Add fills
+static DepthSet* g_depthDrawn;		// the set of what is drawn now, or NULL
+static int g_depthMode;				// the packet being parsed: its depth test (PSYX_MESH_DEPTH_*), or 0,
+static float g_depthNearer;			// and the part of its depth it is drawn nearer by
+static unsigned int g_depthCounts[2];	// since the start: polygons drawn by their depths, and those of the
+										// sets drawn by the table's order (a corner not projected)
+
+static inline unsigned int DepthSlot(const void* packet)
+{
+	return (unsigned int)(((uintptr_t)packet >> 2) * 0x9E3779B1u) >> (32 - DEPTH_BITS);
+}
+
+extern "C" void PsyX_Depth_Add(const void* packet, int mode, float nearer)
+{
+	DepthSet* set = &g_depths[g_depthBuilt];
+	if (!packet || !mode)
+		return;
+
+	unsigned int slot = DepthSlot(packet);
+	for (int i = 0; i < 64; i++, slot = (slot + 1) & ((1 << DEPTH_BITS) - 1))
+	{
+		if (set->packets[slot] && set->packets[slot] != packet)
+			continue;
+		if (!set->packets[slot])
+			set->count++;
+		set->packets[slot] = packet;
+		set->mode[slot] = (unsigned char)mode;
+		set->nearer[slot] = nearer;
+		return;
+	}
+	// a full run: the packet is drawn by the table's order
+}
+
+extern "C" void PsyX_Depth_Counts(unsigned int* drawn, unsigned int* ordered)
+{
+	*drawn = g_depthCounts[0];
+	*ordered = g_depthCounts[1];
+}
+
+// A display's scene ends: the set built for the frame it showed is drawn from now on
+static void Depth_NextScene(void)
+{
+	DepthSet* built = &g_depths[g_depthBuilt];
+	if (built->count)
+	{
+		g_depthDrawn = built;
+		g_depthBuilt ^= 1;
+		if (g_depths[g_depthBuilt].count)
+		{
+			memset(g_depths[g_depthBuilt].packets, 0, sizeof(g_depths[g_depthBuilt].packets));
+			g_depths[g_depthBuilt].count = 0;
+		}
+	}
+	else
+	{
+		g_depthDrawn = NULL;
+	}
+}
+
+static void DepthFind(const void* packet)
+{
+	g_depthMode = 0;
+	g_depthNearer = 0.0f;
+	if (!g_depthDrawn)
+		return;
+
+	unsigned int slot = DepthSlot(packet);
+	for (int i = 0; i < 64; i++, slot = (slot + 1) & ((1 << DEPTH_BITS) - 1))
+	{
+		if (g_depthDrawn->packets[slot] == packet)
+		{
+			g_depthMode = g_depthDrawn->mode[slot];
+			g_depthNearer = g_depthDrawn->nearer[slot];
+			return;
+		}
+		if (!g_depthDrawn->packets[slot])
+			return;
+	}
+}
+
 static int MovedFind(const void* packet)
 {
 	if (!g_movedDrawn)
@@ -371,6 +466,7 @@ static void AnchorShift(const void* packet)
 	g_anchorPlaced = false;
 	g_movedHidden = 0;
 	NudgeFind(packet);
+	DepthFind(packet);
 	if (g_movedDrawn && MovedFind(packet) && !Anchored(packet))
 	{
 		g_anchorPlaced = true;
@@ -1567,6 +1663,47 @@ static void AddSplit(bool semiTrans, bool textured)
 	split.numVerts = 0;
 }
 
+// A polygon of the depth sets (PsyX_Depth_Add) drawn by its depths: its split depth-tested, as a mesh's
+// (DepthBegin, before AddSplit), and once its vertices are made, each given the depth it is tested by,
+// its own (the GTE's, which the vertex's position is scaled by) times one less the packet's nearer. One
+// with a corner not projected has no depth there: its split started again, drawn by the table's order
+static inline void DepthBegin()
+{
+	g_splitDepth = GR_MeshDepthAvailable() ? g_depthMode : 0;
+}
+
+static void DepthEnd(GrVertex* vertex, int count, bool semiTrans, bool textured, bool coverage)
+{
+	if (!g_splitDepth)
+		return;
+	bool solid = true;
+#if USE_SUBPIXEL_VERTICES
+	for (int i = 0; i < count; i++)
+	{
+		if (!(vertex[i].w > 0.0f))
+			solid = false;
+	}
+#else
+	solid = false;
+#endif
+	if (solid)
+	{
+		for (int i = 0; i < count; i++)
+			vertex[i].depth = 1.0f - g_depthNearer;
+		g_depthCounts[0]++;
+		Trace_Depth();
+	}
+	else
+	{
+		g_splitDepth = 0;
+		g_splitCoverage = coverage;
+		AddSplit(semiTrans, textured);
+		g_splitCoverage = false;
+		g_depthCounts[1]++;
+	}
+	g_splitDepth = 0;
+}
+
 void DrawSplit(const GPUDrawSplit& split)
 {
 	if(split.debugText)
@@ -2174,6 +2311,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 	{
 		POLY_F3* poly = (POLY_F3*)polyTag;
 
+		DepthBegin();
 		AddSplit(semiTrans, false);
 
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
@@ -2181,6 +2319,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 		MakeTexcoordTriangleZero(firstVertex, 0);
 		MakeColourTriangle(firstVertex, true, &poly->r0, &poly->r0, &poly->r0);	// no texture: the raw bit is ignored
 
+		DepthEnd(firstVertex, 3, semiTrans, false, false);
 		g_vertexIndex += 3;
 
 #if defined(DEBUG_POLY_COUNT)
@@ -2196,6 +2335,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 		// It is an official hack from SCE devs to not use DR_TPAGE and instead use null polygon
 		if (!IsNull(poly))
 		{
+			DepthBegin();
 			AddSplit(semiTrans, true);
 
 			GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
@@ -2203,6 +2343,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 			MakeTexcoordTriangle(firstVertex, &poly->u0, &poly->u1, &poly->u2, poly->tpage, poly->clut, GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd);
 			MakeColourTriangle(firstVertex, shadeTexOn, &poly->r0, &poly->r0, &poly->r0);
 
+			DepthEnd(firstVertex, 3, semiTrans, true, false);
 			g_vertexIndex += 3;
 
 #if defined(DEBUG_POLY_COUNT)
@@ -2215,6 +2356,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 	{
 		POLY_F4* poly = (POLY_F4*)polyTag;
 
+		DepthBegin();
 		AddSplit(semiTrans, false);
 
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
@@ -2222,6 +2364,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 		MakeTexcoordQuadZero(firstVertex, 0);
 		MakeColourQuad(firstVertex, true, &poly->r0, &poly->r0, &poly->r0, &poly->r0);	// no texture: the raw bit is ignored
 
+		DepthEnd(firstVertex, 4, semiTrans, false, false);
 		TriangulateQuad();
 
 		g_vertexIndex += 6;
@@ -2237,6 +2380,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 
 		const bool sharp = SharpQuad(&poly->x0, &poly->x1, &poly->x2, &poly->x3, &poly->u0, &poly->u1, &poly->u2, &poly->u3);
 		g_splitCoverage = sharp && !semiTrans;
+		DepthBegin();
 		AddSplit(semiTrans, true);
 		g_splitCoverage = false;
 
@@ -2247,6 +2391,7 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 		if (sharp)
 			MarkSharpQuad(firstVertex);
 
+		DepthEnd(firstVertex, 4, semiTrans, true, sharp && !semiTrans);
 		TriangulateQuad();
 
 		g_vertexIndex += 6;
@@ -2278,6 +2423,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 	{
 		POLY_G3* poly = (POLY_G3*)polyTag;
 
+		DepthBegin();
 		AddSplit(semiTrans, false);
 
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
@@ -2285,6 +2431,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 		MakeTexcoordTriangleZero(firstVertex, 1);
 		MakeColourTriangle(firstVertex, shadeTexOn, &poly->r0, &poly->r1, &poly->r2);
 
+		DepthEnd(firstVertex, 3, semiTrans, false, false);
 		g_vertexIndex += 3;
 
 #if defined(DEBUG_POLY_COUNT)
@@ -2297,6 +2444,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 		POLY_GT3* poly = (POLY_GT3*)polyTag;
 		activeDrawEnv.tpage = poly->tpage;
 
+		DepthBegin();
 		AddSplit(semiTrans, true);
 
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
@@ -2304,6 +2452,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 		MakeTexcoordTriangle(firstVertex, &poly->u0, &poly->u1, &poly->u2, poly->tpage, poly->clut, GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd);
 		MakeColourTriangle(firstVertex, shadeTexOn, &poly->r0, &poly->r1, &poly->r2);
 
+		DepthEnd(firstVertex, 3, semiTrans, true, false);
 		g_vertexIndex += 3;
 
 #if defined(DEBUG_POLY_COUNT)
@@ -2315,6 +2464,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 	{
 		POLY_G4* poly = (POLY_G4*)polyTag;
 
+		DepthBegin();
 		AddSplit(semiTrans, false);
 
 		GrVertex* firstVertex = &g_vertexBuffer[g_vertexIndex];
@@ -2322,6 +2472,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 		MakeTexcoordQuadZero(firstVertex, 1);
 		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r1, &poly->r3, &poly->r2);
 
+		DepthEnd(firstVertex, 4, semiTrans, false, false);
 		TriangulateQuad();
 
 		g_vertexIndex += 6;
@@ -2338,6 +2489,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 
 		const bool sharp = SharpQuad(&poly->x0, &poly->x1, &poly->x2, &poly->x3, &poly->u0, &poly->u1, &poly->u2, &poly->u3);
 		g_splitCoverage = sharp && !semiTrans;
+		DepthBegin();
 		AddSplit(semiTrans, true);
 		g_splitCoverage = false;
 
@@ -2348,6 +2500,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 		if (sharp)
 			MarkSharpQuad(firstVertex);
 
+		DepthEnd(firstVertex, 4, semiTrans, true, sharp && !semiTrans);
 		TriangulateQuad();
 
 		g_vertexIndex += 6;
@@ -3202,6 +3355,7 @@ struct BetweenBatch
 {
 	int first, count;					// its vertices in the scene's
 	std::vector<GPUDrawSplit> splits;	// their startVertex the batch's
+	bool depthFresh;					// its table's depths cleared before its first depth-tested split
 };
 
 struct BetweenPrim
@@ -3376,6 +3530,7 @@ static void Between_Batch(void)
 	BetweenBatch b;
 	b.first = (int)s.vertices.size();
 	b.count = g_vertexIndex;
+	b.depthFresh = g_meshDepthFresh;
 	s.vertices.insert(s.vertices.end(), g_vertexBuffer, g_vertexBuffer + g_vertexIndex);
 	for (int i = 1; i <= g_splitIndex; i++)
 		b.splits.push_back(g_splits[i]);
@@ -3841,6 +3996,7 @@ static void Between_Render(const BetweenScene& now, const BetweenScene* before, 
 		if (!b.splits.empty())
 			FetchSampled(g_vertexBuffer, &b.splits[0], (int)b.splits.size());
 		GR_UpdateVertexBuffer(g_vertexBuffer, b.count);
+		g_meshDepthFresh = b.depthFresh;	// drawn again, the depths of its table's own (PsyX_Depth_Add)
 		for (const GPUDrawSplit& split : b.splits)
 		{
 			if (split.numVerts && (split.areaAnchored || DrawEnvOnScreen(split.drawenv, split.dispenv)))

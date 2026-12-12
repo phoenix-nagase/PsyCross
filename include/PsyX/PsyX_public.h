@@ -170,7 +170,8 @@ typedef void (*PsyX_PreciseVertex)(const short v[3], double out[3]);
 extern void PsyX_GTE_SetPreciseVertex(PsyX_PreciseVertex place);
 
 /* The motion trace (PsyX_MotionTrace.cpp): for each scene drawn, each polygon, line and sprite, with
-   the places its corners were drawn at, to the sub-pixel, whether its texture was in perspective, the
+   the places its corners were drawn at, to the sub-pixel, whether its texture was in perspective (and
+   whether it was drawn by its depths, PsyX_Depth_Add), the
    projected vertex each corner was drawn at, by the game's group and object and the vertex's number
    among the object's, and a textured one's page, palette and each corner's place in the texture and
    depth. Followed from scene to scene it shows what moves unevenly: a corner that steps, that flips
@@ -529,8 +530,8 @@ extern void PsyX_Mesh_SetAverage(int on);
        is see-through. These are also held back and drawn, in their own order, after the meshes that
        follow them in the table, up to the next packet that is not a mesh (or the table's end): what
        is see-through is so drawn over all that is behind it, whatever the table's order.
-   Only meshes have depths. The console's packets are drawn as before, over what is there, and write
-   none (a HUD drawn after the scene covers it). The depths are cleared before the first depth-tested
+   Only meshes have depths, and the packets of PsyX_Depth_Add. The console's packets are drawn as
+   before, over what is there, and write none (a HUD drawn after the scene covers it). The depths are cleared before the first depth-tested
    mesh of each ordering table drawn, so a table's meshes are tested among themselves alone.
    nearer is the part of its depth (0 to 0.5) by which what is added is tested, and written, nearer
    than it is: 0 for a surface; a little for what lies on another and is drawn after it (a marking
@@ -543,6 +544,20 @@ extern void PsyX_Mesh_SetAverage(int on);
 #define PSYX_MESH_DEPTH_WRITTEN	1
 #define PSYX_MESH_DEPTH_TESTED	2
 extern void PsyX_Mesh_Depth(int mode, float nearer);
+
+/* One of the game's polygons drawn by its depths, with the test of PsyX_Mesh_Depth's mode and its nearer,
+   among the depth-tested meshes and polygons of its table: a model the game projects with the GTE and
+   orders far to near by its faces' middles, where two faces that overlap change places in the table from
+   one frame to the next as it turns, the farther shown over the nearer in one and under it in the next.
+   Each corner has the depth the GTE projected it at (USE_SUBPIXEL_VERTICES); a polygon with a corner it
+   did not project is drawn by the table's order. For the frame being built, as a moved set is: it holds
+   for what is drawn after the scene that frame's display ends, until the next ends. Kept with the scene
+   for its frames between (PsyX_Between_*) */
+extern void PsyX_Depth_Add(const void* packet, int mode, float nearer);
+
+/* Since the start: the polygons of PsyX_Depth_Add drawn by their depths, and those drawn by the table's
+   order for a corner not projected */
+extern void PsyX_Depth_Counts(unsigned int* drawn, unsigned int* ordered);
 
 /* Shading per pixel. The console shades at a polygon's corners: a game works a colour out for each
    (the GTE's light on a normal, a palette faded by the polygon's depth) and the GPU runs the colours
