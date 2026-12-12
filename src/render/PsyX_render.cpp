@@ -569,6 +569,7 @@ GLint u_texelSizeLoc;
 #define GPU_SAMPLE_TEXTURE_4BIT_FUNC\
     "   // returns 16 bit colour\n"\
     "   vec2 samplePSX(vec2 tc) {\n"\
+    "       tc = clamp(tc, vec2(0.0), vec2(255.99));\n"\
     "       vec2 uv = (tc * vec2(0.25, 1.0) + v_page_clut.xy) * c_VRAMTexel;\n"\
     "       vec2 comp = VRAM(uv);\n"\
     "       int index = int(fract(tc.x / 4.0 + 0.0001) * 4.0);\n"\
@@ -583,6 +584,7 @@ GLint u_texelSizeLoc;
 #define GPU_SAMPLE_TEXTURE_8BIT_FUNC\
 	"	// returns 16 bit colour\n"\
 	"	vec2 samplePSX(vec2 tc) {\n"\
+	"		tc = clamp(tc, vec2(0.0), vec2(255.99));\n"\
 	"		vec2 uv = (tc * vec2(0.5, 1.0) + v_page_clut.xy) * c_VRAMTexel;\n"\
 	"		vec2 comp = VRAM(uv);\n"\
 	"		vec2 clut_pos = v_page_clut.zw;\n"\
@@ -594,6 +596,7 @@ GLint u_texelSizeLoc;
 
 #define GPU_SAMPLE_TEXTURE_16BIT_FUNC\
 	"	vec2 samplePSX(vec2 tc) {\n"\
+	"		tc = clamp(tc, vec2(0.0), vec2(255.99));\n"\
 	"		vec2 uv = (tc + v_page_clut.xy) * c_VRAMTexel;\n"\
 	"		vec2 color_rg = VRAM(uv);\n"\
 	"		return color_rg;\n"\
