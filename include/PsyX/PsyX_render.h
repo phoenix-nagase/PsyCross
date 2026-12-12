@@ -145,6 +145,9 @@ typedef struct
 
 	short		nx, ny, nz;	// a mesh's polygon lit per pixel (PsyX_Mesh_Normals): the corner's normal
 	short		shade;		// bit 0 lit per pixel, bit 1 in the fog (PsyX_Mesh_Fog); 0 for all else
+
+	u_short		farLayer;	// an averaged mesh's polygon: its texture's averaged copies, the layer of GR_FarFind's plus 1; 0 none
+	u_short		farSize;	// and the texels across and down its layer holds (GR_FarFind's size code)
 } GrVertex;
 #pragma pack(pop)
 
@@ -157,6 +160,7 @@ typedef enum
 	a_extra,
 	a_rect,
 	a_normal,
+	a_far,
 } ShaderAttrib;
 
 typedef enum
@@ -258,6 +262,19 @@ extern void			GR_Between_Restore(int slot);
 extern void*		GR_Between_Current(void);
 extern void			GR_Between_UseTarget(void* target);
 extern void			GR_Between_Show(void);
+
+// The far ground's averaged copies (PsyX_Mesh_SetAverage): an averaged polygon whose rectangle in the
+// texture is 64 texels or fewer each way is drawn from a copy of those texels through their palette, and
+// copies of that averaged ahead of time a half, a quarter, ... the size, in a layer of an array texture: the
+// GPU's own filtering of those (trilinear, anisotropic) rather than tens of texels looked up a pixel.
+// GR_FarAvailable: whether the GL has them. GR_FarFind: the layer (plus 1) for a polygon of this page,
+// palette and rectangle of texels (inclusive), *size its texels across and down less 1 (six bits each), the
+// copy made before it is drawn; 0 where the rectangle is larger or no layer is free (the polygon averaged
+// as before). GR_FarPrepare, before a table's splits are drawn: the layers found since the last made from
+// VRAM as it is then
+extern int			GR_FarAvailable(void);
+extern int			GR_FarFind(int tpage, int clut, const unsigned char rect[4], int* size);
+extern void			GR_FarPrepare(void);
 
 extern void			GR_PushDebugLabel(const char* label);
 extern void			GR_PopDebugLabel();

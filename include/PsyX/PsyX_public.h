@@ -310,6 +310,8 @@ typedef struct
 	unsigned int vramBytes;		/* the bytes of those */
 	unsigned int vramWrites;	/* writes to the CPU's copy of VRAM: images loaded, moved, cleared */
 	unsigned int readbacks;		/* pictures read back from the GL into the CPU's copy of VRAM */
+	unsigned int farCopies;		/* the far ground's averaged copies made (PsyX_Mesh_FarCounts): a texture
+								   newly drawn, or its texels or palette written */
 	double parseMs;				/* the CPU's milliseconds: the lists turned into vertices and draws, */
 	double drawMs;				/* the vertices uploaded and the draws given the GL, */
 	double vramMs;				/* VRAM's texture uploaded, */
@@ -612,6 +614,16 @@ extern void PsyX_Mesh_Rect(const unsigned char* u0v0u1v1);
 /* Since the start: the meshes drawn, their polygons, and the polygons left out (a packet too old,
    or more vertices than a scene's buffer holds). Any may be NULL */
 extern void PsyX_Mesh_Counts(unsigned int* meshes, unsigned int* polygons, unsigned int* dropped);
+
+/* Since the start, the averaged polygons (PsyX_Mesh_SetAverage) and the far ground's averaged copies:
+   the polygons given a copy (found), those whose rectangle in the texture is larger than a copy, over 64
+   texels either way (larger), and those that found no copy free (missed), both averaged texel by texel;
+   and the copies made. A copy is of a polygon's rectangle in the texture through its palette, made on the
+   GPU at 64 texels a side with its mipmaps (each texel the mean of four), and made again when VRAM is
+   written at its texels or its palette: the GPU's filtering of those (trilinear, anisotropic) draws the
+   polygon where it is smaller than its texture, where the mean of up to 64 texels was looked up at each
+   pixel. Any may be NULL */
+extern void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* larger, unsigned int* missed, unsigned int* made);
 
 /* For tests without a window: what DrawOTag would draw of an ordering table is parsed in the drawing
    environment as it is and written to the motion trace as a scene of its own; nothing is drawn */

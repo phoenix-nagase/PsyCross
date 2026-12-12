@@ -2093,6 +2093,8 @@ void DrawAllSplits()
 		Between_BatchHook();
 
 	FetchSampled(g_vertexBuffer, g_splits + 1, g_splitIndex);
+	// the far ground's averaged copies found since the last table made, from VRAM as it is now
+	GR_FarPrepare();
 
 	// next code ideally should be called before EndScene
 	const double t = GR_CostNow();
@@ -3194,6 +3196,9 @@ static int EmitMeshPolygon(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& 
 		if (rect[2] > rect[0]) rect[2]--;
 		if (rect[3] > rect[1]) rect[3]--;
 	}
+	// averaged, from the far ground's averaged copies where its texture is a tile of them (GR_FarFind)
+	int farSize = 0;
+	const int farLayer = averaged ? GR_FarFind(m.tpage, m.clut, rect, &farSize) : 0;
 
 	for (int i = 0; i < count; i++)
 	{
@@ -3232,6 +3237,8 @@ static int EmitMeshPolygon(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& 
 				v.fu1 = rect[2];
 				v.fv1 = rect[3];
 			}
+			v.farLayer = (u_short)farLayer;
+			v.farSize = (u_short)farSize;
 		}
 		else
 			v.bright = 1;

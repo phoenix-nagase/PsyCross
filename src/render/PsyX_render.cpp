@@ -106,6 +106,9 @@ static void GR_FillMargins();
 static void GR_ShowScreen();
 static void GR_ScreenRect(int x, int y, int w, int h, int* sx, int* sy, int* sw, int* sh);
 static void GR_ClearRect(int x, int y, int w, int h, float r, float g, float b, GLbitfield mask);
+static void GR_FarWritten(int x, int y, int w, int h);
+static void GR_FarInitialise();
+static void GR_FarShutdown();
 extern GLuint g_glScreenFramebuffer;
 static int g_screenTargetWidth = 0, g_screenTargetHeight = 0;
 
@@ -459,6 +462,7 @@ void GR_Shutdown()
 	GR_DestroyTexture(g_fbTexture);
 	GR_DestroyTexture(g_offscreenRTTexture);
 #endif
+	GR_FarShutdown();
 }
 
 void GR_UpdateSwapIntervalState(int swapInterval)
@@ -470,9 +474,12 @@ void GR_UpdateSwapIntervalState(int swapInterval)
 
 static void GR_FrameTimeBegin();
 
+static void GR_FarFrame();
+
 void GR_BeginScene()
 {
 	g_lastBoundTexture = 0;
+	GR_FarFrame();
 	g_screenResolved = false;
 	GR_FrameTimeBegin();
 
@@ -644,6 +651,35 @@ GLint u_texelSizeLoc;
 
 #endif
 
+// The far ground's averaged copies (GR_FarFind): a polygon given a layer (v_far.x, the layer plus 1; v_far.y
+// its size code, the texels across and down its rectangle (v_rect) less 1, the first six bits and the next
+// six) is drawn from it where it is drawn smaller than it is, by the GPU's own filtering
+// of the copies, anisotropic: the place in the tile and the pixel's extent there (P's derivatives) over the
+// tile's size. A copy's texel is its colour times the share of the texels under it the console draws, and
+// that share (premultiplied): the colour is the one over the other, the fragment's share the share, as
+// averagedTextureSample's are. Filtered or not (v_filter), the copies are blended: the nearest texel of a
+// copy, a mean of the texels under it, would step from one to the next as the ground moves (the shimmer
+// averaging is for)
+#if defined(RENDERER_OGL)
+#	define FAR_AVAILABLE 1
+#	define GPU_FAR_SAMPLE \
+	"	uniform sampler2DArray s_far;\n"\
+	"	vec4 farSample(vec2 P, vec2 dx, vec2 dy) {\n"\
+	"		float code = floor(v_far.y + 0.5);\n"\
+	"		vec2 size = vec2(mod(code, 64.0), floor(code / 64.0)) + vec2(1.0);\n"\
+	"		vec3 T = vec3((P - floor(v_rect.xy + 0.5)) / size, floor(v_far.x + 0.5) - 1.0);\n"\
+	"		vec4 c = textureGrad(s_far, T, dx / size, dy / size);\n"\
+	"		if (c.a < 0.002) { discard; }\n"\
+	"		return vec4(c.rgb / c.a, c.a);\n"\
+	"	}\n"
+#	define GPU_FAR_BRANCH \
+	"		if (v_far.x > 0.5) return farSample(P, dx, dy);\n"
+#else
+#	define FAR_AVAILABLE 0
+#	define GPU_FAR_SAMPLE
+#	define GPU_FAR_BRANCH
+#endif
+
 // A mesh's averaged texture (PsyX_Mesh_SetAverage): where a pixel covers more than a texel either way
 // (by how far the place in the texture moves from this pixel to the next across and down), the mean of
 // the texels at two places a texel along each, up to 16 and 64 in all, spread over the pixel's part of the texture and
@@ -671,6 +707,7 @@ GLint u_texelSizeLoc;
 	"			t.w = 1.0;\n"\
 	"			return t;\n"\
 	"		}\n"\
+	GPU_FAR_BRANCH\
 	"		float all = filtered ? 16.0 : 64.0;\n"\
 	"		if (nx >= ny) nx = min(nx, max(filtered ? 2.0 : 4.0, floor(all / ny))); else ny = min(ny, max(filtered ? 2.0 : 4.0, floor(all / nx)));\n"\
 	"		vec2 lo = floor(v_rect.xy + 0.5);\n"\
@@ -916,6 +953,7 @@ GLint u_texelSizeLoc;
 	"		t.w = 1.0 - t.w;\n"\
 	"		return t;\n"\
 	"	}\n"\
+	GPU_FAR_SAMPLE\
 	GPU_AVERAGED_SAMPLE\
 	"	uniform float blendKind;\n"\
 	"	uniform vec2 sharpAxes;\n"\
@@ -939,6 +977,7 @@ static const char* gpu_shader_common = R"(
 	varying float v_filter;	// 1 for one; 2 for a 2D primitive's sharp texture (PsyX_SetSharp2D), v_rect its texels
 	varying float v_average;	// 1 for a mesh's polygon whose texture is averaged where it is drawn smaller
 	varying float v_depth;	// a depth-tested mesh's: what the vertex's depth is times, or a line's or a point's depth
+	varying vec2 v_far;	// an averaged mesh's polygon drawn from the far copies: the layer plus 1 (0 none), and its size code
 )" GPU_MESH_SHADE_VARYINGS;
 
 const char* gpu_shader_4 = GPU_FRAGMENT_SAMPLE_SHADER(4);
@@ -992,6 +1031,7 @@ const char* gpu_shader_32_rgba =
 	"	attribute vec4 a_zw;\n"\
 	"	attribute vec4 a_rect;\n"\
 	"	attribute vec4 a_normal;\n"\
+	"	attribute vec4 a_far;\n"\
 	"	uniform mat4 Projection;\n"\
 	"	uniform mat4 Projection3D;\n"\
 	"	uniform float MeshNear;\n"\
@@ -1003,6 +1043,7 @@ const char* gpu_shader_32_rgba =
 	"		v_filter = a_extra.w > 4.5 ? 2.0 : ((a_extra.w > 1.5 && a_extra.w < 2.5) || a_extra.w > 3.5) ? 1.0 : 0.0;\n"\
 	"		v_average = (a_extra.w > 2.5 && a_extra.w < 4.5) ? 1.0 : 0.0;\n"\
 	"		v_depth = a_zw.y;\n"\
+	"		v_far = a_far.xy;\n"\
 	GPU_MESH_SHADE_VERTEX\
 	"		v_color = a_color;\n"\
 	"		v_color.xyz *= a_texcoord.z;\n"\
@@ -1183,6 +1224,7 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 	glBindAttribLocation(program, a_extra, "a_extra");
 	glBindAttribLocation(program, a_rect, "a_rect");
 	glBindAttribLocation(program, a_normal, "a_normal");
+	glBindAttribLocation(program, a_far, "a_far");
 
 #if USE_PGXP || USE_SUBPIXEL_VERTICES
 	glBindAttribLocation(program, a_zw, "a_zw");
@@ -1196,6 +1238,8 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 	glUseProgram(program);
 	glUniform1iv(glGetUniformLocation(program, "s_rgLut"), 1, &sampler);
 	glUniform1iv(glGetUniformLocation(program, "s_texture"), 1, &sampler);
+	// the far ground's copies (GR_FarFind), at a unit of their own
+	glUniform1i(glGetUniformLocation(program, "s_far"), 2);
 	glUseProgram(0);
 
 	return program;
@@ -2151,6 +2195,7 @@ int GR_InitialisePSX()
 	GR_InitRG8LUT();
 	GR_GenerateCommonTextures();
 	GR_InitialisePSXShaders();
+	GR_FarInitialise();
 
 #if USE_OPENGL
 	glDepthFunc(GL_LEQUAL);
@@ -3067,6 +3112,7 @@ void GR_UpdateVRAM()
 
 	if (g_vramDirtyAll)
 	{
+		GR_FarWritten(0, 0, VRAM_WIDTH, VRAM_HEIGHT);
 		g_frameCost.vramUploads++;
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VRAM_WIDTH, VRAM_HEIGHT, VRAM_FORMAT, GL_UNSIGNED_BYTE, vram);
 	}
@@ -3075,6 +3121,7 @@ void GR_UpdateVRAM()
 		for (int i = 0; i < g_vramDirtyCount; i++)
 		{
 			const RECT16& r = g_vramDirty[i];
+			GR_FarWritten(r.x, r.y, r.w, r.h);
 			g_frameCost.vramRects++;
 			g_frameCost.vramBytes += (unsigned int)(r.w * r.h * sizeof(u_short));
 #if VRAM_ROW_LENGTH
@@ -3093,6 +3140,455 @@ void GR_UpdateVRAM()
 	g_vramDirtyAll = false;
 	g_vramDirtyCount = 0;
 	g_frameCost.vramMs += GR_CostNow() - t;
+}
+
+// The far ground's averaged copies (GR_FarFind; PsyX_render.h). A polygon averaged where it is drawn
+// smaller than it is took up to 64 texels a pixel, each a fetch of VRAM, of the palette and of the colour's
+// table, one after the other: over the wider ring of ground of the draw distance, most of the frame's
+// time on the GPU (the averaged pixels many, and many thin far faces each shading its pixels' quads
+// whole). A polygon's rectangle of the texture (a tile of the ground's, mostly 32 or 64 texels a side) is
+// now copied once, through its palette, into a layer of an array texture of FAR_SIZE texels a side (a
+// rectangle of 32 has each texel twice each way; one of 20, each 3 or 4 times), and each level of the
+// layer's mipmaps made the mean of four of the level before: the GPU filters those
+// (trilinear, anisotropic), a few fetches from a small texture a pixel at any distance. A texel's colour
+// is times the share of the texels under it the console draws, and the share is its alpha
+// (premultiplied), so that undrawn texels have no part in the colour, as before. A layer is made again
+// when VRAM is written where its texels or its palette are (GR_UpdateVRAM), before it is next drawn
+#define FAR_SIZE		64
+#define FAR_LEVELS		7		// 64 texels a side to 1
+#define FAR_LAYERS_MOST	1024	// 44 MB of the GPU's: 64 by 64 by 8 bytes, a third more for the levels
+#define FAR_HASH		4096	// the slots of the table from a rectangle to its layer: four for each layer
+#define FAR_KEPT		16		// frames a layer drawn is not given to another rectangle: frames between draw a
+								// scene kept from up to a game's step before (8 at 240 a second)
+
+struct FarLayer
+{
+	unsigned long long	key;	// the page, the palette and the rectangle; 0 a free layer
+	unsigned int		frame;	// the last drawn
+	bool				valid;	// made from VRAM as it is
+	bool				pending;	// to be made at the next GR_FarPrepare
+	int					tpage, clut;
+	int					x0, y0, x1, y1;	// the texels drawn (inclusive), in the page
+	int					ox, oy, sx, sy;	// the copy's: its first texel and its texels each way
+};
+
+static FarLayer* g_farLayer;
+static int g_farLayers;			// 0: not available (OpenGL ES; a GL without array textures)
+static int g_farHash[FAR_HASH];	// a layer plus 1; 0 empty; -1 a layer given to another rectangle
+static int g_farHashGone;
+static int g_farPending[FAR_LAYERS_MOST];
+static int g_farPendingCount;
+static int g_farClock;			// where the search for a layer to give to a new tile goes on from
+static unsigned int g_farFrame = FAR_KEPT + 1;
+static unsigned int g_farFound, g_farLarger, g_farMissed, g_farMade;	// since the start (PsyX_Mesh_FarCounts)
+
+#if FAR_AVAILABLE
+static TextureID g_farTexture;
+static GLuint g_farFramebuffer, g_farArray, g_farBuffer;
+static ShaderID g_farCopy[3], g_farMip;
+static GLint g_farCopyPageClut[3], g_farCopyRect[3], g_farCopyTile[3], g_farMipLayer;
+
+
+#ifndef GL_TEXTURE_MAX_ANISOTROPY
+#define GL_TEXTURE_MAX_ANISOTROPY		0x84FE
+#define GL_MAX_TEXTURE_MAX_ANISOTROPY	0x84FF
+#endif
+
+// A copy's level 0 (FAR_SIZE square): each texel the tile's under it, through its palette, its colour
+// times whether the console draws it, and that; the tile's texels outside the rectangle drawn are its
+// nearest's, as averagedTextureSample's places are. A level past it: the mean of four of the one before
+// (the texture's base level, so that the level drawn is not one read)
+#define FAR_COPY_SHADER(bit) \
+	"#ifdef VERTEX\n"\
+	"	attribute vec4 a_position;\n"\
+	"	void main() { gl_Position = vec4(a_position.xy, 0.0, 1.0); }\n"\
+	"#else\n"\
+	"	uniform vec4 farPageClut;\n"\
+	"	uniform vec4 farRect;\n"\
+	"	uniform vec4 farTile;\n"\
+	"	#define v_page_clut farPageClut\n"\
+	GPU_FETCH_VRAM_FUNC\
+	GPU_ARRAY_FUNC\
+	GPU_SAMPLE_TEXTURE_## bit ##BIT_FUNC\
+	"	uniform sampler2D s_rgLut;\n"\
+	"	vec4 lut(vec2 rg) { return texture2D(s_rgLut, rg - vec2(1.0 / 256.0) * 0.0001); }\n"\
+	"	void main() {\n"\
+	"		vec2 t = farTile.xy + floor((floor(gl_FragCoord.xy) + 0.5) * farTile.zw / 64.0);\n"\
+	"		vec2 C = samplePSX(clamp(t, farRect.xy, farRect.zw) + vec2(0.5));\n"\
+	"		float drawn = float(C.r + C.g > 0.0);\n"\
+	"		fragColor = vec4(lut(C).rgb * drawn, drawn);\n"\
+	"	}\n"\
+	"#endif\n"
+
+static const char* g_farCopySource[3] = { FAR_COPY_SHADER(4), FAR_COPY_SHADER(8), FAR_COPY_SHADER(16) };
+
+static const char* g_farMipSource =
+	"#ifdef VERTEX\n"
+	"	attribute vec4 a_position;\n"
+	"	void main() { gl_Position = vec4(a_position.xy, 0.0, 1.0); }\n"
+	"#else\n"
+	"	uniform sampler2DArray farSource;\n"
+	"	uniform float farLayer;\n"
+	"	void main() {\n"
+	"		ivec2 p = ivec2(gl_FragCoord.xy) * 2;\n"
+	"		int l = int(farLayer + 0.5);\n"
+	"		fragColor = 0.25 * (texelFetch(farSource, ivec3(p, l), 0) + texelFetch(farSource, ivec3(p + ivec2(1, 0), l), 0) +\n"
+	"			texelFetch(farSource, ivec3(p + ivec2(0, 1), l), 0) + texelFetch(farSource, ivec3(p + ivec2(1, 1), l), 0));\n"
+	"	}\n"
+	"#endif\n";
+#endif
+
+static void GR_FarInitialise()
+{
+#if FAR_AVAILABLE
+	GLint layers = 0;
+	glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layers);
+	if (layers < 64)
+		return;
+	g_farLayers = layers < FAR_LAYERS_MOST ? layers : FAR_LAYERS_MOST;
+	g_farLayer = (FarLayer*)calloc(g_farLayers, sizeof(FarLayer));
+	if (!g_farLayer)
+	{
+		g_farLayers = 0;
+		return;
+	}
+
+	glGenTextures(1, &g_farTexture);
+	glActiveTexture(GL_TEXTURE2);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
+	for (int level = 0; level < FAR_LEVELS; level++)
+		glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA16F, FAR_SIZE >> level, FAR_SIZE >> level, g_farLayers, 0, GL_RGBA, GL_HALF_FLOAT, NULL);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, FAR_LEVELS - 1);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+
+	// as many texels along the pixel's longer side as the GL takes (16 at most), where it has it
+	GLfloat anisotropy = 1.0f;
+	if (SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic") || SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic"))
+	{
+		glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &anisotropy);
+		anisotropy = anisotropy > 16.0f ? 16.0f : anisotropy < 1.0f ? 1.0f : anisotropy;
+		glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, anisotropy);
+	}
+
+	glActiveTexture(GL_TEXTURE0);
+
+	glGenFramebuffers(1, &g_farFramebuffer);
+
+	// a quad over the whole of what is drawn to
+	static const float corners[8] = { -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
+	glGenVertexArrays(1, &g_farArray);
+	glGenBuffers(1, &g_farBuffer);
+	glBindVertexArray(g_farArray);
+	glBindBuffer(GL_ARRAY_BUFFER, g_farBuffer);
+	glBufferData(GL_ARRAY_BUFFER, sizeof(corners), corners, GL_STATIC_DRAW);
+	glEnableVertexAttribArray(a_position);
+	glVertexAttribPointer(a_position, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), 0);
+	glBindVertexArray(0);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+	for (int i = 0; i < 3; i++)
+	{
+		g_farCopy[i] = GR_Shader_Compile(g_farCopySource[i], false);
+		glUseProgram(g_farCopy[i]);
+		glUniform1i(glGetUniformLocation(g_farCopy[i], "s_texture"), 0);
+		glUniform1i(glGetUniformLocation(g_farCopy[i], "s_rgLut"), 1);
+		g_farCopyPageClut[i] = glGetUniformLocation(g_farCopy[i], "farPageClut");
+		g_farCopyRect[i] = glGetUniformLocation(g_farCopy[i], "farRect");
+		g_farCopyTile[i] = glGetUniformLocation(g_farCopy[i], "farTile");
+	}
+	g_farMip = GR_Shader_Compile(g_farMipSource, false);
+	glUseProgram(g_farMip);
+	glUniform1i(glGetUniformLocation(g_farMip, "farSource"), 2);
+	g_farMipLayer = glGetUniformLocation(g_farMip, "farLayer");
+	glUseProgram(0);
+	g_PreviousShader = -1;
+#endif
+}
+
+static void GR_FarShutdown()
+{
+#if FAR_AVAILABLE
+	if (!g_farLayers)
+		return;
+	glDeleteFramebuffers(1, &g_farFramebuffer);
+	glDeleteVertexArrays(1, &g_farArray);
+	glDeleteBuffers(1, &g_farBuffer);
+	GR_DestroyTexture(g_farTexture);
+	for (int i = 0; i < 3; i++)
+		glDeleteProgram(g_farCopy[i]);
+	glDeleteProgram(g_farMip);
+	free(g_farLayer);
+	g_farLayer = NULL;
+	g_farLayers = 0;
+#endif
+}
+
+static void GR_FarFrame()
+{
+	g_farFrame++;
+}
+
+int GR_FarAvailable(void)
+{
+	return g_farLayers > 0;
+}
+
+static unsigned int GR_FarHashOf(unsigned long long key)
+{
+	key ^= key >> 33;
+	key *= 0xFF51AFD7ED558CCDULL;
+	key ^= key >> 33;
+	return (unsigned int)key & (FAR_HASH - 1);
+}
+
+// The slot of the table holding the key's layer, or -1
+static int GR_FarSlot(unsigned long long key)
+{
+	for (unsigned int i = GR_FarHashOf(key), n = 0; n < FAR_HASH; i = (i + 1) & (FAR_HASH - 1), n++)
+	{
+		const int v = g_farHash[i];
+		if (v == 0)
+			return -1;
+		if (v > 0 && g_farLayer[v - 1].key == key)
+			return (int)i;
+	}
+	return -1;
+}
+
+static void GR_FarHashAdd(unsigned long long key, int layer)
+{
+	if (g_farHashGone > FAR_HASH / 4)
+	{
+		// the slots of layers given to other tiles: the table made again without them
+		memset(g_farHash, 0, sizeof(g_farHash));
+		g_farHashGone = 0;
+		for (int l = 0; l < g_farLayers; l++)
+		{
+			if (g_farLayer[l].key && l != layer)
+				GR_FarHashAdd(g_farLayer[l].key, l);
+		}
+	}
+	unsigned int i = GR_FarHashOf(key);
+	while (g_farHash[i] > 0)
+		i = (i + 1) & (FAR_HASH - 1);
+	if (g_farHash[i] < 0)
+		g_farHashGone--;
+	g_farHash[i] = layer + 1;
+}
+
+static void GR_FarPend(int layer)
+{
+	if (g_farLayer[layer].pending)
+		return;
+	g_farLayer[layer].pending = true;
+	g_farPending[g_farPendingCount++] = layer;
+}
+
+int GR_FarFind(int tpage, int clut, const unsigned char rect[4], int* size)
+{
+	if (!g_farLayers)
+		return 0;
+
+	// the rectangle drawn, up to FAR_SIZE texels each way (a polygon's, or a picture's part of the page:
+	// PsyX_Mesh_Rect), copied whole into the layer's FAR_SIZE: a texel of a smaller one is two or more of
+	// the layer's, or one or the next as their ratio has it
+	const int nx = rect[2] - rect[0] + 1, ny = rect[3] - rect[1] + 1;
+	if (nx < 1 || ny < 1 || nx > FAR_SIZE || ny > FAR_SIZE)
+	{
+		g_farLarger++;
+		return 0;
+	}
+	const int tile[2] = { rect[0], rect[1] }, span[2] = { nx, ny };
+
+	const int page = tpage & 0x19F;	// the page and the texels' format
+	const unsigned long long key = 1ULL | (unsigned long long)page << 1 | (unsigned long long)(clut & 0xFFFF) << 10 |
+		(unsigned long long)rect[0] << 26 | (unsigned long long)rect[1] << 34 | (unsigned long long)rect[2] << 42 |
+		(unsigned long long)rect[3] << 50;
+	*size = (nx - 1) | (ny - 1) << 6;
+
+	const int slot = GR_FarSlot(key);
+	int layer;
+	if (slot >= 0)
+		layer = g_farHash[slot] - 1;
+	else
+	{
+		// a layer free, or one not drawn for FAR_KEPT frames, given to this rectangle
+		layer = -1;
+		for (int n = 0; n < g_farLayers; n++)
+		{
+			const int l = g_farClock;
+			g_farClock = (g_farClock + 1) % g_farLayers;
+			if (!g_farLayer[l].key || g_farLayer[l].frame + FAR_KEPT < g_farFrame)
+			{
+				layer = l;
+				break;
+			}
+		}
+		if (layer < 0)
+		{
+			g_farMissed++;
+			return 0;
+		}
+		FarLayer& f = g_farLayer[layer];
+		if (f.key)
+		{
+			const int old = GR_FarSlot(f.key);
+			if (old >= 0)
+			{
+				g_farHash[old] = -1;
+				g_farHashGone++;
+			}
+		}
+		f.key = key;
+		f.valid = false;
+		f.tpage = tpage;
+		f.clut = clut;
+		f.x0 = rect[0];
+		f.y0 = rect[1];
+		f.x1 = rect[2];
+		f.y1 = rect[3];
+		f.ox = tile[0];
+		f.oy = tile[1];
+		f.sx = span[0];
+		f.sy = span[1];
+		GR_FarHashAdd(key, layer);
+	}
+
+	FarLayer& f = g_farLayer[layer];
+	f.frame = g_farFrame;
+	if (!f.valid)
+		GR_FarPend(layer);
+	g_farFound++;
+	return layer + 1;
+}
+
+// VRAM written at a rectangle (of its words): the layers whose texels or palette are there made again
+static void GR_FarWritten(int x, int y, int w, int h)
+{
+	for (int l = 0; l < g_farLayers; l++)
+	{
+		FarLayer& f = g_farLayer[l];
+		if (!f.key || !f.valid)
+			continue;
+		const int format = (f.tpage >> 7) & 3;
+		const int shift = format == 0 ? 2 : format == 1 ? 1 : 0;
+		const int px = (f.tpage & 15) * 64, py = ((f.tpage >> 4) & 1) * 256;
+		const int tx0 = px + (f.ox >> shift), tx1 = px + ((f.ox + f.sx - 1) >> shift);
+		const int ty0 = py + f.oy, ty1 = py + f.oy + f.sy - 1;
+		bool meets = x <= tx1 && x + w > tx0 && y <= ty1 && y + h > ty0;
+		if (!meets && format < 2)
+		{
+			const int cx = (f.clut & 63) * 16, cy = (f.clut >> 6) & 511, entries = format == 0 ? 16 : 256;
+			meets = x < cx + entries && x + w > cx && y <= cy && y + h > cy;
+		}
+		if (!meets)
+			continue;
+		f.valid = false;
+		// one drawn lately made again at once: frames between draw it from scenes kept
+		if (f.frame + FAR_KEPT >= g_farFrame)
+			GR_FarPend(l);
+	}
+}
+
+void GR_FarPrepare(void)
+{
+#if FAR_AVAILABLE
+	if (!g_farPendingCount)
+		return;
+
+	// the GL's state as the drawing has it, put back after
+	GLint drawFramebuffer = 0, readFramebuffer = 0, viewport[4];
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer);
+	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
+	glGetIntegerv(GL_VIEWPORT, viewport);
+	if (g_PreviousBlendMode != BM_NONE)
+		glDisable(GL_BLEND);
+	if (g_PreviousScissorState)
+		glDisable(GL_SCISSOR_TEST);
+	g_frameCost.states++;
+
+	glBindFramebuffer(GL_FRAMEBUFFER, g_farFramebuffer);
+	glBindVertexArray(g_farArray);
+	glActiveTexture(GL_TEXTURE1);
+	glBindTexture(GL_TEXTURE_2D, g_rgLutTexture);
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, g_vramTexture);
+	glViewport(0, 0, FAR_SIZE, FAR_SIZE);
+
+	// each copy's level 0, from VRAM
+	for (int i = 0; i < g_farPendingCount; i++)
+	{
+		const FarLayer& f = g_farLayer[g_farPending[i]];
+		const int format = (f.tpage >> 7) & 3;
+		const int s = format > 2 ? 2 : format;
+		glUseProgram(g_farCopy[s]);
+		// v_page_clut, as the vertex shader has it from a vertex's page and palette
+		const float page = (float)f.tpage, clut = (float)f.clut;
+		glUniform4f(g_farCopyPageClut[s],
+			(page / 16.0f - floorf(page / 16.0f)) * 1024.0f + 0.00025f, floorf(page / 16.0f) * 256.0f + 0.00025f,
+			(clut / 64.0f - floorf(clut / 64.0f)) + 0.00025f, floorf(clut / 64.0f) / 512.0f + 0.00025f);
+		glUniform4f(g_farCopyRect[s], (float)f.x0, (float)f.y0, (float)f.x1, (float)f.y1);
+		glUniform4f(g_farCopyTile[s], (float)f.ox, (float)f.oy, (float)f.sx, (float)f.sy);
+		glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, g_farTexture, 0, g_farPending[i]);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	}
+
+	// each level after, from the one before: that one the texture's only level meanwhile, so that the
+	// level drawn is not one read
+	glUseProgram(g_farMip);
+	glActiveTexture(GL_TEXTURE2);
+	for (int level = 1; level < FAR_LEVELS; level++)
+	{
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, level - 1);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, level - 1);
+		glViewport(0, 0, FAR_SIZE >> level, FAR_SIZE >> level);
+		for (int i = 0; i < g_farPendingCount; i++)
+		{
+			glUniform1f(g_farMipLayer, (float)g_farPending[i]);
+			glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, g_farTexture, level, g_farPending[i]);
+			glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		}
+	}
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, FAR_LEVELS - 1);
+	glActiveTexture(GL_TEXTURE0);
+	glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, 0, 0, 0);
+
+	for (int i = 0; i < g_farPendingCount; i++)
+	{
+		g_farLayer[g_farPending[i]].valid = true;
+		g_farLayer[g_farPending[i]].pending = false;
+	}
+	g_farMade += g_farPendingCount;
+	g_frameCost.farCopies += g_farPendingCount;
+	g_farPendingCount = 0;
+
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFramebuffer);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
+	glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+	if (g_PreviousBlendMode != BM_NONE)
+		glEnable(GL_BLEND);
+	if (g_PreviousScissorState)
+		glEnable(GL_SCISSOR_TEST);
+	glUseProgram(g_PreviousShader == (ShaderID)-1 ? 0 : g_PreviousShader);
+	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
+#endif
+}
+
+extern "C" void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* larger, unsigned int* missed, unsigned int* made)
+{
+	if (found)
+		*found = g_farFound;
+	if (larger)
+		*larger = g_farLarger;
+	if (missed)
+		*missed = g_farMissed;
+	if (made)
+		*made = g_farMade;
 }
 
 // Frame times (PsyX_FrameTimes_Enable): a ring of timer queries, one begun at each scene's start and
@@ -3460,6 +3956,7 @@ void GR_BindVertexBuffer()
 	glEnableVertexAttribArray(a_extra);
 	glEnableVertexAttribArray(a_rect);
 	glEnableVertexAttribArray(a_normal);
+	glEnableVertexAttribArray(a_far);
 
 #if USE_PGXP
 	glVertexAttribPointer(a_position, 4, GL_FLOAT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, x));
@@ -3480,6 +3977,7 @@ void GR_BindVertexBuffer()
 	glVertexAttribPointer(a_extra, 4, GL_BYTE, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, tcx));
 	glVertexAttribPointer(a_rect, 4, GL_UNSIGNED_BYTE, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, fu0));
 	glVertexAttribPointer(a_normal, 4, GL_SHORT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, nx));
+	glVertexAttribPointer(a_far, 2, GL_UNSIGNED_SHORT, GL_FALSE, sizeof(GrVertex), (const void*)offsetof(GrVertex, farLayer));
 
 	g_curVertexBuffer++;
 	g_curVertexBuffer &= 1;
