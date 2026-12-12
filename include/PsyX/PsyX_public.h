@@ -231,17 +231,22 @@ extern void PsyX_SetMarginPackets(int slot, const void* start, const void* end);
 extern void PsyX_WideKeep2DCounts(unsigned int* cut, unsigned int* widened, unsigned int* projected);
 
 /* Frames between a game's scenes (a game's menus at the display's rate). With PsyX_Between_Record on, each
-   scene is kept as drawn, and each primitive of it found in the scene before by what it is (its kind,
-   its texture, its place in its display list), at most a few dozen pixels away; at its end the scene
+   scene is kept as drawn, and each primitive of it found in the scene before: one where another was
+   (the same corners) is kept in place, the same thing or not; the others by what they are (their kind,
+   their texture, their place in the display list), at most a few dozen pixels away, of the same shape,
+   not a jump from standing still, their corners agreeing with their neighbours'; a polygon of the 3D
+   not found is placed by the corners it shares with those found; at its end the scene
    is drawn again from what the screen held as it began, each primitive found placed PsyX_Between_Shown's
    share (of 4096) of the way from where it was in the scene before, its colour too, and the others where
-   they are, and shown so. PsyX_Between_Draw draws it again so at another share and shows it, for a frame
+   they are (the newer scene's), and shown so. PsyX_Between_Draw draws it again so at another share and shows it, for a frame
    of the display's before the game's next: 0 if it cannot (no scene kept, one that cannot be drawn
    again). The scene's motion trace is of what was shown, with the label given (PsyX_Trace_Scene).
-   A scene with fewer than a quarter of its primitives found is a cut, drawn as it is. */
+   A scene with fewer than a quarter of its primitives found or kept in place is a cut, drawn as it is,
+   and so is the next to end after PsyX_Between_Cut (the game's change of screen). */
 extern void PsyX_Between_Record(int on);
 extern void PsyX_Between_Shown(int share, const char* label);
 extern int PsyX_Between_Draw(int share, const char* label);
+extern void PsyX_Between_Cut(void);
 
 /* Since the start (a test's counts) */
 enum
@@ -250,10 +255,13 @@ enum
 	PSYX_BETWEEN_SCENES,		/* kept */
 	PSYX_BETWEEN_UNDRAWABLE,	/* of them, not drawn again (a mesh, a list left unsent) */
 	PSYX_BETWEEN_DRAWN,			/* drawn again at their end */
-	PSYX_BETWEEN_CUTS,			/* of them, cuts */
+	PSYX_BETWEEN_CUTS,			/* of them, cuts (PsyX_Between_Cut's too) */
 	PSYX_BETWEEN_PRIMS,			/* their primitives */
 	PSYX_BETWEEN_FOUND,			/* of them, found in the scene before (cuts aside) */
 	PSYX_BETWEEN_BETWEEN,		/* frames drawn between */
+	PSYX_BETWEEN_STILL,			/* primitives at the place of another of the scene before (cuts aside) */
+	PSYX_BETWEEN_REFUSED,		/* primitives whose partner was refused: not the same thing, a jump */
+	PSYX_BETWEEN_PLACED,		/* polygons of the 3D not found, placed by their corners' vertices */
 	PSYX_BETWEEN_COUNTS
 };
 extern void PsyX_Between_Counts(unsigned int* counts);

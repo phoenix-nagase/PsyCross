@@ -3186,6 +3186,12 @@ void PsyX_Trace_OTag(void* ot)
 #define BETWEEN_FARTHEST	96.0f	// the console's pixels a primitive moves at most from a scene to the next
 #define BETWEEN_GROUP_MOST	256		// a key's primitives found by the nearest, at most; more by their order
 #define BETWEEN_CUT			4		// a scene with fewer than one in so many primitives found is a cut
+#define BETWEEN_JUMP		12.0f	// a primitive moving further from one scene to the next jumps, unless it was moving
+#define BETWEEN_JUMP_RATIO	3.0f	// at least a third as far in the scene before
+#define BETWEEN_WALK		4		// primitives of a key left out of either list where the two differ, at most
+#define BETWEEN_SPLIT		1.5f	// two places a corner is said to come from, further apart: not the same vertex
+#define BETWEEN_SHAPE		2.0f	// the pixels a primitive's corners may move about its middle,
+#define BETWEEN_SHAPE_SHARE	0.25f	// and the share of its size, from one scene to the next
 
 struct BetweenBatch
 {
@@ -3196,8 +3202,14 @@ struct BetweenBatch
 struct BetweenPrim
 {
 	unsigned long long key;
+	int code;				// its packet's code
 	int first, count;		// its vertices in the scene's
 	float cx, cy;			// its middle
+	float size;				// its larger side
+	unsigned long long place;	// its corners' places (a hash)
+	bool solid;				// of the 3D: every corner projected, with a depth
+	bool moved;				// found in the scene before, by
+	float mx, my;			// so far (BetweenMatch)
 	int trace;				// its trace line, or -1
 };
 
@@ -3208,7 +3220,11 @@ struct BetweenScene
 	std::vector<BetweenPrim> prims;
 	std::vector<TracePrim> traces;
 	std::vector<int> found;	// for each primitive, the scene before's it was, or -1 (BetweenMatch)
-	int foundCount;
+	std::vector<char> still;	// for each, another thing at its place in the scene before: drawn as it is
+	std::vector<int> from;	// for each vertex, the scene before's it is placed from, or -1
+	std::vector<TracePrim> traceWas;	// for each trace line of a polygon placed by its vertices alone,
+	std::vector<char> traceWasSet;		// the line it is placed from
+	int foundCount, stillCount, refused, placed;
 	bool cut;				// nothing placed between it and the scene before
 	DISPENV dispenv;
 	int base;				// GR_Between_Save's slot, or -1
@@ -3223,12 +3239,21 @@ static size_t g_betBatchPrims = 0;		// the open batch's primitives: their first 
 static int g_betShare = 4096;			// the share the scene ending is drawn at
 static char g_betLabel[128];
 static unsigned int g_betCounts[PSYX_BETWEEN_COUNTS];
+static bool g_betCut = false;			// the next scene ended is a cut (PsyX_Between_Cut)
 
 extern "C" void PsyX_Between_Record(int on)
 {
 	g_betRecord = on != 0;
 	if (!g_betRecord)
+	{
 		g_betOpen = g_betNew = g_betOld = -1;
+		g_betCut = false;
+	}
+}
+
+extern "C" void PsyX_Between_Cut(void)
+{
+	g_betCut = true;
 }
 
 extern "C" void PsyX_Between_Shown(int share, const char* label)
@@ -3269,7 +3294,11 @@ void Between_SceneBegin(void)
 	s.prims.clear();
 	s.traces.clear();
 	s.found.clear();
-	s.foundCount = 0;
+	s.still.clear();
+	s.from.clear();
+	s.traceWas.clear();
+	s.traceWasSet.clear();
+	s.foundCount = s.stillCount = s.refused = s.placed = 0;
 	s.cut = true;
 	s.ok = true;
 	s.base = GR_Between_Save(slot) ? slot : -1;
@@ -3291,15 +3320,36 @@ static void Between_Prim(int code, int first)
 	h = BetweenHash(h, (unsigned int)code);
 	h = BetweenHash(h, (unsigned int)count);
 	float cx = 0.0f, cy = 0.0f;
+	float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+	unsigned long long place = 0xCBF29CE484222325ull;
+	place = BetweenHash(place, (unsigned int)count);
+	p.solid = true;
 	for (int i = first; i < g_vertexIndex; i++)
 	{
 		const GrVertex& v = g_vertexBuffer[i];
 		h = BetweenHash(h, (unsigned int)(int)v.page | (unsigned int)(int)v.clut << 16);
 		h = BetweenHash(h, (unsigned int)v.u | (unsigned int)v.v << 8 | (unsigned int)(unsigned char)v._p1 << 16);
+		place = BetweenHash(place, (unsigned int)lroundf((float)v.x * 64.0f));
+		place = BetweenHash(place, (unsigned int)lroundf((float)v.y * 64.0f));
 		cx += (float)v.x;
 		cy += (float)v.y;
+		x0 = fminf(x0, (float)v.x);
+		x1 = fmaxf(x1, (float)v.x);
+		y0 = fminf(y0, (float)v.y);
+		y1 = fmaxf(y1, (float)v.y);
+#if USE_SUBPIXEL_VERTICES
+		if (!(v.w > 0.0f))
+			p.solid = false;
+#else
+		p.solid = false;
+#endif
 	}
+	p.place = place;
+	p.size = fmaxf(x1 - x0, y1 - y0);
+	p.moved = false;
+	p.mx = p.my = 0.0f;
 	p.key = h;
+	p.code = code & 0xFF;
 	p.first = first;
 	p.count = count;
 	p.cx = cx / count;
@@ -3332,68 +3382,410 @@ static void Between_Batch(void)
 	s.batches.push_back(b);
 }
 
-// The new scene's primitives found in the old one's
+// The new scene's primitives found in the old one's, refused where the partner is not the same thing,
+// and the vertices of its 3D placed by those found (BetweenScene's found, still, from)
+
+static inline float BetweenDistance(const BetweenPrim& p, const BetweenPrim& q)
+{
+	const float dx = q.cx - p.cx, dy = q.cy - p.cy;
+	return sqrtf(dx * dx + dy * dy);
+}
+
+// How far q is from where p was going: its place moved on as it moved into the scene before (a scroll,
+// a turn, keep their pace from a 60th of a second to the next), which tells the next row of a grid from
+// the same row moved on
+static inline float BetweenMiss(const BetweenPrim& p, const BetweenPrim& q)
+{
+	const float dx = q.cx - p.cx - p.mx, dy = q.cy - p.cy - p.my;
+	return sqrtf(dx * dx + dy * dy);
+}
+
+// The same corners: as many, each where the other's is (to a 64th of a pixel)
+static bool BetweenSamePlace(const BetweenScene& now, const BetweenPrim& q, const BetweenScene& before, const BetweenPrim& p)
+{
+	if (p.count != q.count)
+		return false;
+	for (int i = 0; i < q.count; i++)
+	{
+		const GrVertex& v = now.vertices[q.first + i];
+		const GrVertex& w = before.vertices[p.first + i];
+		if (fabsf((float)v.x - (float)w.x) > 1.0f / 64.0f || fabsf((float)v.y - (float)w.y) > 1.0f / 64.0f)
+			return false;
+	}
+	return true;
+}
+
+// Whether p (the scene before's) may be q's partner: not too far, of the same shape near enough (a
+// polygon in perspective changes its shape a little from a 60th of a second to the next; a mirrored
+// face, or another glyph, by much more), and not a jump: a thing found standing still (or nearly) in
+// the scene before that is suddenly elsewhere is drawn there, as the console shows it, not swept across
+static bool BetweenAcceptable(const BetweenScene& now, const BetweenPrim& q, const BetweenScene& before, const BetweenPrim& p)
+{
+	const float d = BetweenDistance(p, q);
+	if (d > BETWEEN_FARTHEST)
+		return false;
+	if (d > BETWEEN_JUMP && p.moved && sqrtf(p.mx * p.mx + p.my * p.my) * BETWEEN_JUMP_RATIO < d)
+		return false;
+	const float slack = BETWEEN_SHAPE + BETWEEN_SHAPE_SHARE * fmaxf(p.size, q.size);
+	for (int i = 0; i < q.count; i++)
+	{
+		const GrVertex& v = now.vertices[q.first + i];
+		const GrVertex& w = before.vertices[p.first + i];
+		if (fabsf(((float)v.x - q.cx) - ((float)w.x - p.cx)) > slack || fabsf(((float)v.y - q.cy) - ((float)w.y - p.cy)) > slack)
+			return false;
+	}
+	return true;
+}
+
+static inline long long BetweenPlaceKey(float x, float y)
+{
+	return (long long)lroundf(x * 64.0f) * 0x100000000ll + (long long)(lroundf(y * 64.0f) & 0xFFFFFFFF);
+}
+
+struct BetweenVote
+{
+	int from;		// the scene before's vertex
+	bool split;		// voted two places
+};
+
 static void BetweenMatch(BetweenScene& now, const BetweenScene& before)
 {
 	const size_t n = now.prims.size();
 	now.found.assign(n, -1);
+	now.still.assign(n, 0);
+	now.from.assign(now.vertices.size(), -1);
 	now.foundCount = 0;
+	now.stillCount = 0;
+	now.refused = 0;
+	now.placed = 0;
+	std::vector<char> taken(before.prims.size(), 0);
+
+	// 1. what is at the same place: the same thing, its colour perhaps changed, or another thing in its
+	// place (a glyph of another palette as a menu's choice moves, a number changed); found when it has
+	// the same key, and else drawn as it is now, neither taken for something that moved
+	std::unordered_multimap<unsigned long long, int> places;
+	for (size_t i = 0; i < before.prims.size(); i++)
+		places.emplace(before.prims[i].place, (int)i);
+	for (int pass = 0; pass < 2; pass++)
+	{
+		for (size_t i = 0; i < n; i++)
+		{
+			const BetweenPrim& q = now.prims[i];
+			if (now.found[i] >= 0 || now.still[i])
+				continue;
+			auto range = places.equal_range(q.place);
+			for (auto it = range.first; it != range.second; ++it)
+			{
+				const int k = it->second;
+				const BetweenPrim& p = before.prims[k];
+				if (taken[k] || (pass == 0 && p.key != q.key) || !BetweenSamePlace(now, q, before, p))
+					continue;
+				taken[k] = 1;
+				if (p.key == q.key)
+					now.found[i] = k;
+				else
+					now.still[i] = 1;
+				break;
+			}
+		}
+	}
+
+	// 2. what moved, by its key: in the order of the display list, when both scenes have as many of the
+	// key and those paired keep their order on the screen and are each acceptable; else each the
+	// nearest, when it is the other's nearest too and clearly nearer than the next (two glyphs alike,
+	// or a model's faces drawn in another order as it turns, are not swapped)
 	std::unordered_map<unsigned long long, std::vector<int>> was, is;
 	for (size_t i = 0; i < before.prims.size(); i++)
-		was[before.prims[i].key].push_back((int)i);
+		if (!taken[i])
+			was[before.prims[i].key].push_back((int)i);
 	for (size_t i = 0; i < n; i++)
-		is[now.prims[i].key].push_back((int)i);
+		if (now.found[i] < 0 && !now.still[i])
+			is[now.prims[i].key].push_back((int)i);
 
-	const float farthest = BETWEEN_FARTHEST * BETWEEN_FARTHEST;
 	for (auto& group : is)
 	{
 		auto w = was.find(group.first);
 		if (w == was.end())
 			continue;
-		const std::vector<int>& a = w->second;
-		const std::vector<int>& b = group.second;
-		if (a.size() == b.size() || a.size() * b.size() > BETWEEN_GROUP_MOST * BETWEEN_GROUP_MOST)
+		std::vector<int> a = w->second;
+		std::vector<int> b = group.second;
 		{
-			// as many: by their order
-			for (size_t k = 0; k < a.size() && k < b.size(); k++)
+			// by their order: walked along both lists, a few left out of either where they differ (a
+			// face turned away, another turned to the camera), each pair acceptable, and not where two
+			// neighbours in the list changed places on the screen (a model's faces sorted anew as it
+			// turns); when most are, those are taken, and the rest found by the nearest
+			std::vector<int> pa, pb;
+			size_t i = 0, j = 0;
+			while (i < a.size() && j < b.size())
 			{
-				const BetweenPrim& p = before.prims[a[k]];
-				const BetweenPrim& q = now.prims[b[k]];
-				const float dx = q.cx - p.cx, dy = q.cy - p.cy;
-				if (dx * dx + dy * dy <= farthest)
-					now.found[b[k]] = a[k];
-			}
-			continue;
-		}
-		// some come or go: each the nearest left
-		std::vector<char> taken(a.size(), 0);
-		for (int qi : b)
-		{
-			const BetweenPrim& q = now.prims[qi];
-			int best = -1;
-			float bestD = farthest;
-			for (size_t k = 0; k < a.size(); k++)
-			{
-				if (taken[k])
-					continue;
-				const BetweenPrim& p = before.prims[a[k]];
-				const float dx = q.cx - p.cx, dy = q.cy - p.cy;
-				const float d = dx * dx + dy * dy;
-				if (d <= bestD)
+				// the pair here, or one a few further along either list where that is clearly nearer
+				// where it was going (the lists differ there)
+				const float here = BetweenAcceptable(now, now.prims[b[j]], before, before.prims[a[i]]) ?
+					BetweenMiss(before.prims[a[i]], now.prims[b[j]]) : 1e30f;
+				int skip = 0;
+				float best = here;
+				for (int k = 1; k <= BETWEEN_WALK; k++)
 				{
-					bestD = d;
-					best = (int)k;
+					if (i + k < a.size())
+					{
+						const float d = BetweenMiss(before.prims[a[i + k]], now.prims[b[j]]);
+						if (d * 2.0f + 1.0f <= best && BetweenAcceptable(now, now.prims[b[j]], before, before.prims[a[i + k]]))
+						{
+							best = d;
+							skip = k;
+						}
+					}
+					if (j + k < b.size())
+					{
+						const float d = BetweenMiss(before.prims[a[i]], now.prims[b[j + k]]);
+						if (d * 2.0f + 1.0f <= best && BetweenAcceptable(now, now.prims[b[j + k]], before, before.prims[a[i]]))
+						{
+							best = d;
+							skip = -k;
+						}
+					}
+				}
+				if (!skip && here < 1e30f)
+				{
+					pa.push_back(a[i++]);
+					pb.push_back(b[j++]);
+					continue;
+				}
+				if (skip > 0)
+					i += skip;
+				else if (skip < 0)
+					j += -skip;
+				else
+				{
+					i++;
+					j++;
 				}
 			}
-			if (best >= 0)
+			const size_t m = pa.size();
+			std::vector<char> ok(m, 1), cross(m + 1, 0);
+			for (size_t k = 0; k < m; k++)
 			{
-				taken[best] = 1;
-				now.found[qi] = a[best];
+				if (k > 0)
+				{
+					const BetweenPrim& p0 = before.prims[pa[k - 1]];
+					const BetweenPrim& q0 = now.prims[pb[k - 1]];
+					const BetweenPrim& p = before.prims[pa[k]];
+					const BetweenPrim& q = now.prims[pb[k]];
+					const float ax = p.cx - p0.cx, bx = q.cx - q0.cx, ay = p.cy - p0.cy, by = q.cy - q0.cy;
+					cross[k] = (ax * bx < 0.0f && fabsf(ax) > 0.5f && fabsf(bx) > 0.5f) ||
+						(ay * by < 0.0f && fabsf(ay) > 0.5f && fabsf(by) > 0.5f);
+				}
+			}
+			size_t good = 0;
+			for (size_t k = 0; k < m; k++)
+			{
+				ok[k] = ok[k] && !cross[k] && !cross[k + 1];
+				good += ok[k];
+			}
+			if (good * 2 >= std::max(a.size(), b.size()))
+			{
+				std::vector<char> tookA(before.prims.size(), 0);
+				for (size_t k = 0; k < m; k++)
+				{
+					if (!ok[k])
+						continue;
+					now.found[pb[k]] = pa[k];
+					tookA[pa[k]] = 1;
+				}
+				std::vector<int> restA, restB;
+				for (int k : a)
+					if (!tookA[k])
+						restA.push_back(k);
+				for (int k : b)
+					if (now.found[k] < 0)
+						restB.push_back(k);
+				a.swap(restA);
+				b.swap(restB);
+				if (b.empty() || a.empty())
+				{
+					now.refused += (int)b.size();
+					continue;
+				}
 			}
 		}
+		if (a.size() * b.size() > BETWEEN_GROUP_MOST * BETWEEN_GROUP_MOST)
+		{
+			now.refused += (int)b.size();
+			continue;
+		}
+		// each's nearest and the next nearest distance, both ways
+		std::vector<int> nearA(a.size(), -1), nearB(b.size(), -1);
+		std::vector<float> dA(a.size(), 1e30f), dA2(a.size(), 1e30f), dB(b.size(), 1e30f), dB2(b.size(), 1e30f);
+		for (size_t j = 0; j < b.size(); j++)
+		{
+			for (size_t k = 0; k < a.size(); k++)
+			{
+				const float d = BetweenMiss(before.prims[a[k]], now.prims[b[j]]);
+				if (d < dB[j]) { dB2[j] = dB[j]; dB[j] = d; nearB[j] = (int)k; }
+				else if (d < dB2[j]) dB2[j] = d;
+				if (d < dA[k]) { dA2[k] = dA[k]; dA[k] = d; nearA[k] = (int)j; }
+				else if (d < dA2[k]) dA2[k] = d;
+			}
+		}
+		for (size_t j = 0; j < b.size(); j++)
+		{
+			const int k = nearB[j];
+			const BetweenPrim& q = now.prims[b[j]];
+			if (k < 0 || nearA[k] != (int)j || dB2[j] < dB[j] * 2.0f + 1.0f || dA2[k] < dA[k] * 2.0f + 1.0f ||
+				!BetweenAcceptable(now, q, before, before.prims[a[k]]))
+			{
+				now.refused++;
+				continue;
+			}
+			now.found[b[j]] = a[k];
+		}
 	}
+
+	// 3. the vertices: each place of the new scene's corners comes from the place of the old one's that
+	// every pair found there says; a pair whose corner is said to come from two places (a face of a
+	// model taken for its mirror image, which shares its corners with faces found rightly) is refused,
+	// until all agree
+	std::unordered_map<long long, BetweenVote> votes;
+	for (int round = 0; round < 4; round++)
+	{
+		votes.clear();
+		for (size_t i = 0; i < n; i++)
+		{
+			const int f = now.found[i];
+			if (f < 0)
+				continue;
+			const BetweenPrim& q = now.prims[i];
+			const BetweenPrim& p = before.prims[f];
+			for (int c = 0; c < q.count; c++)
+			{
+				const GrVertex& v = now.vertices[q.first + c];
+				const int from = p.first + c;
+				auto ins = votes.emplace(BetweenPlaceKey(v.x, v.y), BetweenVote{ from, false });
+				if (!ins.second && !ins.first->second.split)
+				{
+					const GrVertex& u = before.vertices[ins.first->second.from];
+					const GrVertex& w = before.vertices[from];
+					if (fabsf((float)u.x - (float)w.x) > BETWEEN_SPLIT || fabsf((float)u.y - (float)w.y) > BETWEEN_SPLIT)
+						ins.first->second.split = true;
+				}
+			}
+		}
+		int dropped = 0;
+		for (size_t i = 0; i < n; i++)
+		{
+			if (now.found[i] < 0)
+				continue;
+			const BetweenPrim& q = now.prims[i];
+			for (int c = 0; c < q.count; c++)
+			{
+				const GrVertex& v = now.vertices[q.first + c];
+				if (votes[BetweenPlaceKey(v.x, v.y)].split)
+				{
+					now.found[i] = -1;
+					now.refused++;
+					dropped++;
+					break;
+				}
+			}
+		}
+		if (!dropped)
+			break;
+	}
+
+	// what each vertex is placed from: a primitive found, its partner's; a polygon of the 3D not found
+	// (a face turned to the camera this frame, one refused), at each corner the vertex the pairs agree on
+	// there, so that the faces about it keep meeting it
 	for (size_t i = 0; i < n; i++)
-		now.foundCount += now.found[i] >= 0;
+	{
+		const BetweenPrim& q = now.prims[i];
+		const int f = now.found[i];
+		if (f >= 0)
+		{
+			now.foundCount++;
+			for (int c = 0; c < q.count; c++)
+				now.from[q.first + c] = before.prims[f].first + c;
+			continue;
+		}
+		if (now.still[i])
+		{
+			now.stillCount++;
+			continue;
+		}
+		if (!q.solid)
+			continue;
+		int got = 0;
+		for (int c = 0; c < q.count; c++)
+		{
+			const GrVertex& v = now.vertices[q.first + c];
+			auto it = votes.find(BetweenPlaceKey(v.x, v.y));
+			if (it != votes.end() && !it->second.split)
+			{
+				now.from[q.first + c] = it->second.from;
+				got++;
+			}
+		}
+		now.placed += got > 0;
+	}
+	// each primitive's motion, for the next scene's jumps
+	for (size_t i = 0; i < n; i++)
+	{
+		BetweenPrim& q = now.prims[i];
+		const int f = now.found[i];
+		q.moved = f >= 0;
+		q.mx = f >= 0 ? q.cx - before.prims[f].cx : 0.0f;
+		q.my = f >= 0 ? q.cy - before.prims[f].cy : 0.0f;
+	}
+}
+
+// The trace's lines of the polygons of the 3D placed by their vertices (BetweenMatch): each corner from
+// the trace's corner that the lines found there say
+static void BetweenMatchTraces(BetweenScene& now, const BetweenScene& before)
+{
+	now.traceWas.clear();
+	now.traceWasSet.assign(now.traces.size(), 0);
+	if (now.traces.empty() || !now.placed)
+		return;
+	now.traceWas.resize(now.traces.size());
+	struct Corner { float x, y, w; bool split; };
+	std::unordered_map<long long, Corner> corners;
+	for (size_t i = 0; i < now.prims.size(); i++)
+	{
+		const BetweenPrim& q = now.prims[i];
+		const int f = now.found[i];
+		if (f < 0 || q.trace < 0 || before.prims[f].trace < 0)
+			continue;
+		const TracePrim& line = now.traces[q.trace];
+		const TracePrim& old = before.traces[before.prims[f].trace];
+		for (int c = 0; c < line.corners && c < old.corners; c++)
+		{
+			auto ins = corners.emplace(BetweenPlaceKey(line.x[c], line.y[c]), Corner{ old.x[c], old.y[c], old.w[c], false });
+			if (!ins.second && (fabsf(ins.first->second.x - old.x[c]) > 1.0f / 64.0f || fabsf(ins.first->second.y - old.y[c]) > 1.0f / 64.0f))
+				ins.first->second.split = true;
+		}
+	}
+	for (size_t i = 0; i < now.prims.size(); i++)
+	{
+		const BetweenPrim& q = now.prims[i];
+		if (now.found[i] >= 0 || now.still[i] || !q.solid || q.trace < 0)
+			continue;
+		TracePrim was = now.traces[q.trace];
+		bool any = false;
+		for (int c = 0; c < was.corners; c++)
+		{
+			auto it = corners.find(BetweenPlaceKey(was.x[c], was.y[c]));
+			if (it == corners.end() || it->second.split)
+				continue;
+			was.x[c] = it->second.x;
+			was.y[c] = it->second.y;
+			was.w[c] = it->second.w;
+			any = true;
+		}
+		if (any)
+		{
+			now.traceWas[q.trace] = was;
+			now.traceWasSet[q.trace] = 1;
+		}
+	}
 }
 
 static inline float BetweenLerp(float a, float b, float t)
@@ -3401,8 +3793,9 @@ static inline float BetweenLerp(float a, float b, float t)
 	return a + (b - a) * t;
 }
 
-// Draws the scene now, from what its target held as it began, its primitives found placed share/4096
-// of the way from where they were in the scene before; their trace lines written
+// Draws the scene now, from what its target held as it began, each vertex placed share/4096 of the way
+// from the scene before's it comes from (BetweenMatch), and a primitive found its colour too; their
+// trace lines written
 static void Between_Render(const BetweenScene& now, const BetweenScene* before, int share)
 {
 	const float t = (float)share / 4096.0f;
@@ -3415,15 +3808,17 @@ static void Between_Render(const BetweenScene& now, const BetweenScene* before, 
 		memcpy(g_vertexBuffer, &now.vertices[b.first], sizeof(GrVertex) * b.count);
 		for (; p < now.prims.size() && now.prims[p].first < b.first + b.count; p++)
 		{
-			const int f = now.found[p];
-			if (!placed || f < 0)
+			if (!placed)
 				continue;
 			const BetweenPrim& q = now.prims[p];
-			const BetweenPrim& o = before->prims[f];
+			const bool tint = now.found[p] >= 0;
 			for (int i = 0; i < q.count; i++)
 			{
+				const int from = now.from[q.first + i];
+				if (from < 0)
+					continue;
 				GrVertex& v = g_vertexBuffer[q.first - b.first + i];
-				const GrVertex& w = before->vertices[o.first + i];
+				const GrVertex& w = before->vertices[from];
 				v.x = BetweenLerp(w.x, v.x, t);
 				v.y = BetweenLerp(w.y, v.y, t);
 #if USE_SUBPIXEL_VERTICES
@@ -3431,6 +3826,8 @@ static void Between_Render(const BetweenScene& now, const BetweenScene* before, 
 					v.w = BetweenLerp(w.w, v.w, t);
 				v.depth = BetweenLerp(w.depth, v.depth, t);
 #endif
+				if (!tint)
+					continue;
 				v.r = (u_char)lroundf(BetweenLerp(w.r, v.r, t));
 				v.g = (u_char)lroundf(BetweenLerp(w.g, v.g, t));
 				v.b = (u_char)lroundf(BetweenLerp(w.b, v.b, t));
@@ -3456,20 +3853,25 @@ static void Between_Render(const BetweenScene& now, const BetweenScene* before, 
 			continue;
 		TracePrim line = now.traces[q.trace];
 		const int f = now.found[i];
+		const TracePrim* was = NULL;
 		if (placed && f >= 0 && before->prims[f].trace >= 0)
+			was = &before->traces[before->prims[f].trace];
+		else if (placed && f < 0 && q.trace < (int)now.traceWasSet.size() && now.traceWasSet[q.trace])
+			was = &now.traceWas[q.trace];
+		if (was)
 		{
-			const TracePrim& was = before->traces[before->prims[f].trace];
-			for (int c = 0; c < line.corners && c < was.corners; c++)
+			for (int c = 0; c < line.corners && c < was->corners; c++)
 			{
-				line.x[c] = BetweenLerp(was.x[c], line.x[c], t);
-				line.y[c] = BetweenLerp(was.y[c], line.y[c], t);
-				if (line.w[c] > 0.0f && was.w[c] > 0.0f)
-					line.w[c] = BetweenLerp(was.w[c], line.w[c], t);
+				line.x[c] = BetweenLerp(was->x[c], line.x[c], t);
+				line.y[c] = BetweenLerp(was->y[c], line.y[c], t);
+				if (line.w[c] > 0.0f && was->w[c] > 0.0f)
+					line.w[c] = BetweenLerp(was->w[c], line.w[c], t);
 			}
 		}
 		Trace_WritePrim(line);
 	}
 }
+
 
 static bool BetweenDrawable(int scene)
 {
@@ -3502,19 +3904,33 @@ int Between_SceneEnd(void)
 		return 0;
 	}
 
-	const BetweenScene* before = BetweenDrawable(g_betOld) ? &g_betScenes[g_betOld] : NULL;
+	const bool asked = g_betCut;
+	g_betCut = false;
+	const BetweenScene* before = !asked && BetweenDrawable(g_betOld) ? &g_betScenes[g_betOld] : NULL;
 	if (before && (before->dispenv.disp.x != s.dispenv.disp.x || before->dispenv.disp.y != s.dispenv.disp.y ||
 		before->dispenv.disp.w != s.dispenv.disp.w || before->dispenv.disp.h != s.dispenv.disp.h))
 		before = NULL;
 	if (before)
 	{
 		BetweenMatch(s, *before);
-		s.cut = (size_t)s.foundCount * BETWEEN_CUT < s.prims.size();
+		BetweenMatchTraces(s, *before);
+		s.cut = (size_t)(s.foundCount + s.stillCount) * BETWEEN_CUT < s.prims.size();
 	}
 	else
+	{
 		s.found.assign(s.prims.size(), -1);
+		s.still.assign(s.prims.size(), 0);
+		s.from.assign(s.vertices.size(), -1);
+		s.cut = asked;
+	}
 	g_betCounts[PSYX_BETWEEN_PRIMS] += (unsigned int)s.prims.size();
-	g_betCounts[PSYX_BETWEEN_FOUND] += s.cut ? 0 : (unsigned int)s.foundCount;
+	if (!s.cut)
+	{
+		g_betCounts[PSYX_BETWEEN_FOUND] += (unsigned int)s.foundCount;
+		g_betCounts[PSYX_BETWEEN_STILL] += (unsigned int)s.stillCount;
+		g_betCounts[PSYX_BETWEEN_REFUSED] += (unsigned int)s.refused;
+		g_betCounts[PSYX_BETWEEN_PLACED] += (unsigned int)s.placed;
+	}
 	if (s.cut)
 		g_betCounts[PSYX_BETWEEN_CUTS]++;
 
