@@ -60,6 +60,7 @@ struct GPUDrawSplit
 	int				depthMode;		// a run of depth-tested meshes: PSYX_MESH_DEPTH_WRITTEN or _TESTED; 0 for all else
 	unsigned int	shade;			// a run of meshes' polygons shaded per pixel: their shade (Mesh_Shade); 0 for all else
 	bool			areaAnchored;	// its drawing area moved with anchored packets (g_areaAnchored)
+	float			areaPartX, areaPartY;	// and the part of a pixel further, with a moved set's (g_areaPartX)
 	bool			kept;			// 2D past the display, cut at its drawing area in a wide view (PsyX_SetWideKeep2D)
 
 	u_short			startVertex;
@@ -85,6 +86,7 @@ void ClearSplits()
 	g_splits[0].depthMode = 0;
 	g_splits[0].shade = 0;
 	g_splits[0].kept = false;
+	g_splits[0].areaPartX = g_splits[0].areaPartY = 0.0f;
 }
 
 // Is the drawing environment's area on the screen?
@@ -140,6 +142,7 @@ static int g_anchorShift;	// the packet being parsed: the columns it moves, or 0
 static int g_anchorShiftY;	// and the rows
 static bool g_anchorPlaced;	// it is in an anchor's range or the moved set: drawn where they place it, whatever
 							// the shift (0 too), neither widened to the margins nor cut at the display's edges
+static float g_shiftPartX, g_shiftPartY;	// and the part of a pixel further its moved set moves it
 
 void PsyX_Anchor_Set(int slot, const void* start, const void* end, int side)
 {
@@ -151,10 +154,15 @@ void PsyX_Anchor_Set(int slot, const void* start, const void* end, int side)
 	g_anchors[slot].side = side;
 }
 
+// The drawing area's part of a pixel, moved with a moved set's packets (PsyX_Moved_Begin): its edges
+// drawn that far from the whole pixels, as the packets are
+static float g_areaPartX, g_areaPartY;
+
 // PutDrawEnv: a new area, not moved
 void ResetAnchoredArea()
 {
 	g_areaAnchored = 0;
+	g_areaPartX = g_areaPartY = 0.0f;
 }
 
 void PsyX_Anchor_Enable(int on)
@@ -170,6 +178,7 @@ typedef struct
 {
 	const void* packets[1 << MOVED_BITS];
 	int dx, dy, hidden;
+	float partX, partY;		// the part of a pixel past dx, dy
 	int begun;
 } MovedSet;
 
@@ -183,12 +192,14 @@ static inline unsigned int MovedSlot(const void* packet)
 	return (unsigned int)(((uintptr_t)packet >> 2) * 0x9E3779B1u) >> (32 - MOVED_BITS);
 }
 
-void PsyX_Moved_Begin(int dx, int dy, int hidden)
+void PsyX_Moved_Begin(float dx, float dy, int hidden)
 {
 	MovedSet* set = &g_moved[g_movedBuilt];
 	memset(set->packets, 0, sizeof(set->packets));
-	set->dx = dx;
-	set->dy = dy;
+	set->dx = (int)floorf(dx + 0.5f);
+	set->dy = (int)floorf(dy + 0.5f);
+	set->partX = dx - set->dx;
+	set->partY = dy - set->dy;
 	set->hidden = hidden;
 	set->begun = 1;
 }
@@ -436,6 +447,65 @@ static int Anchored(const void* packet)
 	return 0;
 }
 
+extern "C" void PsyX_Packet_Offset(const void* packet, float* dx, float* dy, int* hidden)
+{
+	const MovedSet* moved = &g_moved[g_movedBuilt];
+	const NudgeSet* nudges = &g_nudges[g_nudgeBuilt];
+	unsigned int slot;
+	int i;
+
+	*dx = *dy = 0.0f;
+	*hidden = 0;
+	// a drawing area: moved by the whole columns and rows alone, unless it spans the display
+	const P_TAG* tag = (const P_TAG*)packet;
+	const bool area = tag->code == 0xE3;
+	if (area)
+	{
+		const u_int* code = ((const DR_AREA*)packet)->code;
+		const int x0 = code[0] & 1023, y0 = (code[0] >> 10) & 1023, x1 = code[1] & 1023, y1 = (code[1] >> 10) & 1023;
+		// (the frame being built is not the one shown: by its size)
+		if (x1 - x0 + 1 >= activeDispEnv.disp.w && y1 - y0 + 1 >= activeDispEnv.disp.h)
+			return;
+	}
+	slot = NudgeSlot(packet);
+	for (i = 0; i < 64 && !area && nudges->packets[slot]; i++, slot = (slot + 1) & ((1 << NUDGE_BITS) - 1))
+	{
+		if (nudges->packets[slot] == packet)
+		{
+			*dx = nudges->dx[slot];
+			*dy = nudges->dy[slot];
+			break;
+		}
+	}
+	if (moved->begun && !Anchored(packet))
+	{
+		slot = MovedSlot(packet);
+		for (i = 0; i < 64 && moved->packets[slot]; i++, slot = (slot + 1) & ((1 << MOVED_BITS) - 1))
+		{
+			if (moved->packets[slot] == packet)
+			{
+				*dx += moved->dx + moved->partX;
+				*dy += moved->dy + moved->partY;
+				*hidden = moved->hidden;
+				return;
+			}
+		}
+	}
+	if (!g_anchorsOn)
+		return;
+	const char* p = (const char*)packet;
+	for (i = 0; i < ANCHOR_SLOTS; i++)
+	{
+		const int side = g_anchors[i].side;
+		if (side && p >= g_anchors[i].start && p < g_anchors[i].end)
+		{
+			*dx += (side & PSYX_ANCHOR_LEFT) ? -GR_WideMargin() : (side & PSYX_ANCHOR_RIGHT) ? GR_WideMargin() : 0;
+			*dy += (side & PSYX_ANCHOR_TOP) ? -GR_TallMargin() : (side & PSYX_ANCHOR_BOTTOM) ? GR_TallMargin() : 0;
+			return;
+		}
+	}
+}
+
 // Sets g_anchorShift and g_anchorShiftY for a packet: the margins it is moved by, if anchored, or
 // the moved set's shift; and g_movedHidden
 // PsyX_SetMarginPackets: the packets a game draws into a wide view's margins on purpose, which
@@ -464,6 +534,7 @@ static void AnchorShift(const void* packet)
 	g_anchorShift = 0;
 	g_anchorShiftY = 0;
 	g_anchorPlaced = false;
+	g_shiftPartX = g_shiftPartY = 0.0f;
 	g_movedHidden = 0;
 	NudgeFind(packet);
 	DepthFind(packet);
@@ -472,6 +543,10 @@ static void AnchorShift(const void* packet)
 		g_anchorPlaced = true;
 		g_anchorShift = g_movedDrawn->dx;
 		g_anchorShiftY = g_movedDrawn->dy;
+		g_shiftPartX = g_movedDrawn->partX;
+		g_shiftPartY = g_movedDrawn->partY;
+		g_nudgeX += g_shiftPartX;
+		g_nudgeY += g_shiftPartY;
 		g_movedHidden = g_movedDrawn->hidden;
 		return;
 	}
@@ -1630,6 +1705,7 @@ static void AddSplit(bool semiTrans, bool textured)
 		curSplit.drawenv.clip.h == activeDrawEnv.clip.h &&
 		curSplit.drawenv.dfe == activeDrawEnv.dfe &&
 		curSplit.areaAnchored == (g_areaAnchored != 0) &&
+		curSplit.areaPartX == g_areaPartX && curSplit.areaPartY == g_areaPartY &&
 		curSplit.debugText == currentSplitDebugText)
 	{
 		return;
@@ -1651,6 +1727,8 @@ static void AddSplit(bool semiTrans, bool textured)
 	split.depthMode = g_splitDepth;
 	split.shade = g_splitShade;
 	split.areaAnchored = g_areaAnchored != 0;
+	split.areaPartX = g_areaPartX;
+	split.areaPartY = g_areaPartY;
 	split.kept = false;
 	split.drawenv = activeDrawEnv;
 	split.dispenv = activeDispEnv;
@@ -1717,7 +1795,7 @@ void DrawSplit(const GPUDrawSplit& split)
 		GR_SetOverrideTextureSize(split.drawenv.tw.w, split.drawenv.tw.h);
 
 	const bool drawOnScreen = split.areaAnchored || DrawEnvOnScreen(split.drawenv, split.dispenv);
-	GR_SetupClipMode(&split.drawenv.clip, drawOnScreen, split.kept);
+	GR_SetupClipMode(&split.drawenv.clip, split.areaPartX, split.areaPartY, drawOnScreen, split.kept);
 	GR_SetOffscreenState(&split.drawenv.clip, !drawOnScreen);
 
 	GR_SetBlendMode(split.blendMode);
@@ -2730,6 +2808,7 @@ static int ProcessDrawEnvCode(const u_int code)
 			activeDrawEnv.clip.x = code & 1023;
 			activeDrawEnv.clip.y = (code >> 10) & 1023;
 			g_areaAnchored = 0;
+			g_areaPartX = g_areaPartY = 0.0f;
 			break;
 		}
 		case 0x4:
@@ -2742,13 +2821,17 @@ static int ProcessDrawEnvCode(const u_int code)
 			activeDrawEnv.clip.h -= activeDrawEnv.clip.y - 1;
 
 			// an anchored area moves with its packets, unless it spans the display (which is not clipped)
-			if ((g_anchorShift || g_anchorShiftY) && (activeDrawEnv.clip.x > activeDispEnv.disp.x ||
+			if ((g_anchorShift || g_anchorShiftY || g_shiftPartX != 0.0f || g_shiftPartY != 0.0f) &&
+				(activeDrawEnv.clip.x > activeDispEnv.disp.x ||
 				activeDrawEnv.clip.x + activeDrawEnv.clip.w < activeDispEnv.disp.x + activeDispEnv.disp.w ||
 				activeDrawEnv.clip.y > activeDispEnv.disp.y ||
 				activeDrawEnv.clip.y + activeDrawEnv.clip.h < activeDispEnv.disp.y + activeDispEnv.disp.h))
 			{
 				activeDrawEnv.clip.x += g_anchorShift;
 				activeDrawEnv.clip.y += g_anchorShiftY;
+				// and its edges the part of a pixel further, as its packets are drawn
+				g_areaPartX = g_shiftPartX;
+				g_areaPartY = g_shiftPartY;
 				g_areaAnchored = 1;
 			}
 			break;

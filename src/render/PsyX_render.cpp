@@ -2320,7 +2320,7 @@ void GR_Perspective3D(const float fov, const float width, const float height, co
 #endif
 }
 
-void GR_SetupClipMode(const RECT16* rect, int enable, int kept)
+void GR_SetupClipMode(const RECT16* rect, float partX, float partY, int enable, int kept)
 {
 	const bool spans = !(rect->x - activeDispEnv.disp.x > 0 ||
 		rect->y - activeDispEnv.disp.y > 0 ||
@@ -2340,7 +2340,22 @@ void GR_SetupClipMode(const RECT16* rect, int enable, int kept)
 	// rectangle of VRAM's is (GR_ScreenRect): a scissor worked out from the display's rounded rectangle
 	// could fall a pixel short of a polygon's edge at a scale that is not whole
 	int x0, y0, w0, h0;
-	GR_ScreenRect(rect->x, rect->y, rect->w, rect->h, &x0, &y0, &w0, &h0);
+	if (partX == 0.0f && partY == 0.0f)
+		GR_ScreenRect(rect->x, rect->y, rect->w, rect->h, &x0, &y0, &w0, &h0);
+	else
+	{
+		// moved with a moved set's packets the part of a pixel further: its edges at the target's
+		// pixels nearest
+		const ScreenTarget* t = g_screen;
+		const int left = (int)lroundf((rect->x + partX - t->x + t->margin) * t->scaleX);
+		const int right = (int)lroundf((rect->x + rect->w + partX - t->x + t->margin) * t->scaleX);
+		const int top = (int)lroundf((rect->y + partY - t->y + t->rows) * t->scaleY);
+		const int bottom = (int)lroundf((rect->y + rect->h + partY - t->y + t->rows) * t->scaleY);
+		x0 = left;
+		y0 = t->height - bottom;
+		w0 = right - left;
+		h0 = bottom - top;
+	}
 	glScissor(x0, y0, w0, h0);
 #endif
 }

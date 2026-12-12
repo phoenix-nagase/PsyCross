@@ -233,7 +233,7 @@ extern void			GR_SetMeshShade(const void* shade);	// the MeshShade (PsyX_Mesh.h)
 extern void			GR_ClearMeshDepth(void);
 extern void			GR_SetScissorState(int enable);
 extern void			GR_SetOffscreenState(const RECT16* offscreenRect, int enable);
-extern void			GR_SetupClipMode(const RECT16* clipRect, int enable, int kept);	// kept: a 2D split cut at the area in a wide view (PsyX_SetWideKeep2D)
+extern void			GR_SetupClipMode(const RECT16* clipRect, float partX, float partY, int enable, int kept);	// part: the area's edges that part of a pixel further (a moved set's, PsyX_Moved_Begin); kept: a 2D split cut at the area in a wide view (PsyX_SetWideKeep2D)
 extern void			GR_SetViewPort(int x, int y, int width, int height);
 extern void			GR_SetTexture(TextureID texture, TexFormat texFormat);
 extern void			GR_SetOverrideTextureSize(int width, int height);

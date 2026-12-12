@@ -380,13 +380,16 @@ extern void PsyX_Anchor_Enable(int on);
 
 /* Packets moved together on the screen, as a HUD's middle follows a view the game does not know of:
    PsyX_Moved_Begin starts the set for the frame being built, with the columns and rows its packets
-   move by (hidden: not drawn), and PsyX_Moved_Add puts a packet in it. The set holds for what is
-   drawn after the scene that frame's display ends (PsyX_EndScene), until the next ends; without a
-   Begin for a frame, nothing is moved. A packet in an anchor's range keeps the anchor's place.
+   move by, with their parts of a pixel (hidden: not drawn), and PsyX_Moved_Add puts a packet in it.
+   The drawing areas the set's packets set move with them, unless an area spans the display: their
+   edges the same part of a pixel further, at the render target's pixels, so that what an area cuts
+   is cut where it was. The set holds for what is drawn after the scene that frame's display ends
+   (PsyX_EndScene), until the next ends; without a Begin for a frame, nothing is moved. A packet in
+   an anchor's range keeps the anchor's place, without the set's part of a pixel.
    A packet anchored or in the set, moved or not (dx and dy 0), is drawn where they place it: a shape
    at the display's edge is not widened to the margins, and one moved past the edges into them is
    not cut there (PsyX_SetWideKeep2D) */
-extern void PsyX_Moved_Begin(int dx, int dy, int hidden);
+extern void PsyX_Moved_Begin(float dx, float dy, int hidden);
 extern void PsyX_Moved_Add(const void* packet);
 
 /* A packet drawn a part of a pixel from where its whole pixels put it: a mark of a HUD that follows
@@ -395,6 +398,11 @@ extern void PsyX_Moved_Add(const void* packet);
    of the packet. For the frame being built, as a moved set is: it holds for what is drawn after the
    scene that frame's display ends, until the next ends */
 extern void PsyX_Nudge_Add(const void* packet, float dx, float dy);
+
+/* Where a packet of the frame being built is drawn from its own places, in the console's pixels:
+   its moved set's columns and rows (unless an anchor's range holds it), else its anchor's margins,
+   and its nudge; hidden, whether its moved set is not drawn. For a game's logs and tests */
+extern void PsyX_Packet_Offset(const void* packet, float* dx, float* dy, int* hidden);
 
 /* The picture kept to its aspect in the window, with black bars where it does not fill it: 4:3,
    or wider with a wide view. Off (the default), it fills the window */
