@@ -618,8 +618,8 @@ extern void PsyX_Mesh_Counts(unsigned int* meshes, unsigned int* polygons, unsig
 /* Since the start, the averaged polygons (PsyX_Mesh_SetAverage) and the far ground's averaged copies:
    the polygons given a copy (found), those whose rectangle in the texture is larger than a copy, over 64
    texels either way (larger), and those that found no copy free (missed), both averaged texel by texel;
-   and the copies made. A copy is of a polygon's rectangle in the texture through its palette, made on the
-   GPU at 64 texels a side with its mipmaps (each texel the mean of four), and made again when VRAM is
+   and the copies made. A copy is of a polygon's rectangle in the texture through its palette, made by the CPU
+   at 64 texels a side with its mipmaps (each texel the mean of four) and uploaded, and made again when VRAM is
    written at its texels or its palette: the GPU's filtering of those (trilinear, anisotropic) draws the
    polygon where it is smaller than its texture, where the mean of up to 64 texels was looked up at each
    pixel. Any may be NULL */
