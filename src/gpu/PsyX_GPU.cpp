@@ -1721,11 +1721,13 @@ void DrawAllSplits()
 		Between_BatchHook();
 
 	// next code ideally should be called before EndScene
+	const double t = GR_CostNow();
 	GR_UpdateVertexBuffer(g_vertexBuffer, g_vertexIndex);
 
 	for (int i = 1; i <= g_splitIndex; i++)
 		DrawSplit(g_splits[i]);
 	GR_SetMeshDepth(0);
+	g_frameCost.drawMs += GR_CostNow() - t;
 
 	ClearSplits();
 }
@@ -1744,10 +1746,20 @@ extern "C" unsigned int PsyX_EnvFillCount(void)
 	return g_envFills;
 }
 
+static void ParsePrimitivesLinkedListTimed(u_long* p, int singlePrimitive);
+
 void ParsePrimitivesLinkedList(u_long* p, int singlePrimitive)
 {
 	if (!p)
 		return;
+
+	const double t = GR_CostNow();
+	ParsePrimitivesLinkedListTimed(p, singlePrimitive);
+	g_frameCost.parseMs += GR_CostNow() - t;
+}
+
+static void ParsePrimitivesLinkedListTimed(u_long* p, int singlePrimitive)
+{
 
 	// setup single primitive flag (needed for AddSplits)
 	g_DrawPrimMode = singlePrimitive;

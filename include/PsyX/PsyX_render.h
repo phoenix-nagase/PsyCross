@@ -80,6 +80,7 @@
 
 #include "psx/libgte.h"
 #include "psx/libgpu.h"
+#include "PsyX/PsyX_public.h"
 
 #include <stdio.h>
 #include <stddef.h>
@@ -192,6 +193,10 @@ extern TextureID	g_whiteTexture;
 extern TextureID	g_vramTexture;
 
 extern void			GR_SwapWindow();
+
+// What the scene being drawn costs (PsyX_FrameCost_Last), counted as it goes; GR_CostNow in milliseconds
+extern PsyX_FrameCost	g_frameCost;
+extern double			GR_CostNow(void);
 
 // PSX VRAM operations
 extern void			GR_SaveVRAM(const char* outputFileName, int x, int y, int width, int height, int bReadFromFrameBuffer);

@@ -286,6 +286,29 @@ extern int PsyX_FrameTimes_Gpu(double* ms);
    say) */
 extern double PsyX_ThreadSeconds(void);
 
+/* What a scene cost the CPU and the GL, counted from its start (PsyX_BeginScene) to the end of its swap
+   (PsyX_EndScene): for measuring a frame's parts, and for tests that keep the counts from growing */
+typedef struct
+{
+	unsigned int tables;		/* lists of primitives drawn (DrawOTag's, DrawSync's): a vertex upload each */
+	unsigned int draws;			/* the GL's draw calls for them */
+	unsigned int vertices;		/* the vertices uploaded for them */
+	unsigned int states;		/* changes of the GL's state between the draws: shader, texture, blending,
+								   scissor, depth test, render target */
+	unsigned int uniforms;		/* uniform values set between the draws */
+	unsigned int vramUploads;	/* VRAM's texture uploaded from the CPU's copy, whole */
+	unsigned int vramWrites;	/* writes to the CPU's copy of VRAM: images loaded, moved, cleared */
+	unsigned int readbacks;		/* pictures read back from the GL into the CPU's copy of VRAM */
+	double parseMs;				/* the CPU's milliseconds: the lists turned into vertices and draws, */
+	double drawMs;				/* the vertices uploaded and the draws given the GL, */
+	double vramMs;				/* VRAM's texture uploaded, */
+	double readbackMs;			/* pictures read back, */
+	double swapMs;				/* the frame shown: the screen put in the window, and the swap */
+} PsyX_FrameCost;
+
+/* The last scene's, once it has ended */
+extern void PsyX_FrameCost_Last(PsyX_FrameCost* cost);
+
 /* The width of the console's lines (LINE_F2 to LINE_F4, LINE_G2), in its pixels: 1, the default, a pixel
    wide as the console draws them; less, thinner, as wide as that of a console's pixel at the scale the
    window draws at, to a whole number of the window's pixels and at least one: thin lines at the window's

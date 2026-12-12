@@ -88,6 +88,20 @@ extern "C" float g_meshNear;	// PsyX_Mesh.cpp
 int vram_need_update = 1;
 int framebuffer_need_update = 0;
 
+// What a scene costs (PsyX_FrameCost_Last): the one being drawn, counted as it goes, and the last ended
+PsyX_FrameCost g_frameCost;
+static PsyX_FrameCost g_frameCostLast;
+
+double GR_CostNow(void)
+{
+	return (double)SDL_GetPerformanceCounter() * 1000.0 / (double)SDL_GetPerformanceFrequency();
+}
+
+extern "C" void PsyX_FrameCost_Last(PsyX_FrameCost* cost)
+{
+	*cost = g_frameCostLast;
+}
+
 // The screen's render targets: one for each display area drawn on (GR_UpdateScreenTarget), the window's
 // size, with room for a wide view's margins at the display's sides, or its rows above and below it
 static void GR_UpdateScreenTarget();
@@ -215,6 +229,8 @@ void PBO_Destroy(GrPBO* pbo)
 void PBO_Download(GrPBO* pbo)
 {
 	unsigned char* ptr;
+
+	g_frameCost.readbacks++;
 	
 #if USE_PBO
 	if (pbo->num_downloads < pbo->num_pbos)
@@ -498,7 +514,9 @@ void GR_EndScene()
 #if USE_OPENGL
 	glBindVertexArray(0);
 
+	const double t = GR_CostNow();
 	GR_ShowScreen();
+	g_frameCost.swapMs += GR_CostNow() - t;
 #endif
 }
 
@@ -2272,6 +2290,7 @@ void GR_Ortho2D(float left, float right, float bottom, float top, float znear, f
 
 #if USE_OPENGL
 	glUniformMatrix4fv(u_projectionLoc, 1, GL_FALSE, ortho);
+	g_frameCost.uniforms++;
 #endif
 }
 
@@ -2293,6 +2312,7 @@ void GR_Perspective3D(const float fov, const float width, const float height, co
 
 #if USE_OPENGL
 	glUniformMatrix4fv(u_projection3DLoc, 1, GL_FALSE, persp);
+	g_frameCost.uniforms++;
 #endif
 }
 
@@ -2353,6 +2373,7 @@ void GR_SetShader(const ShaderID shader)
 {
 	if (g_PreviousShader != shader)
 	{
+		g_frameCost.states++;
 #if USE_OPENGL
 		glUseProgram(shader);
 #else
@@ -2434,19 +2455,21 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 	// the uniforms belong to the shader: they are set also when only the shader has changed
 	glUniform1i(texLoc, 0);
 	glUniform1i(lutLoc, 1);
+	g_frameCost.uniforms += 2;
 
 	if(bilinearFilterLoc != -1)
-		glUniform1i(bilinearFilterLoc, g_cfg_bilinearFiltering);
+		glUniform1i(bilinearFilterLoc, g_cfg_bilinearFiltering), g_frameCost.uniforms++;
 	if (meshNearLoc != -1)
-		glUniform1f(meshNearLoc, g_meshNear);
+		glUniform1f(meshNearLoc, g_meshNear), g_frameCost.uniforms++;
 	if (ditherLoc != -1)
-		glUniform1f(ditherLoc, g_dither ? 1.0f : 0.0f);
+		glUniform1f(ditherLoc, g_dither ? 1.0f : 0.0f), g_frameCost.uniforms++;
 #endif
 
 	if (g_lastBoundTexture == texture) {
 		return;
 	}
 
+	g_frameCost.states++;
 #if USE_OPENGL
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, texture);
@@ -2468,6 +2491,7 @@ void GR_SetOverrideTextureSize(int width, int height)
 	// WebGL is fucking around with glUniform2f, so use vector version
 	float vec[] = { 1.0f / (float)width, 1.0f / (float)height };
 	glUniform2fv(u_texelSizeLoc, 1, vec);
+	g_frameCost.uniforms++;
 }
 
 void GR_DestroyTexture(TextureID texture)
@@ -2485,6 +2509,7 @@ void GR_DestroyTexture(TextureID texture)
 void GR_ClearVRAM(int x, int y, int w, int h, unsigned char r, unsigned char g, unsigned char b)
 {
 	vram_need_update = 1;
+	g_frameCost.vramWrites++;
 
 	u_short* dst = vram + x + y * VRAM_WIDTH;
 
@@ -2664,10 +2689,12 @@ void GR_ReadFramebufferDataToVRAM()
 	// read the texture
 	if(g_glFramebufferPBO.pixels)
 	{
+		const double t = GR_CostNow();
 		glBindTexture(GL_TEXTURE_2D, g_fbTexture);
 		PBO_Download(&g_glFramebufferPBO);
 		glBindTexture(GL_TEXTURE_2D, 0);
 		GR_CopyRGBAFramebufferToVRAM((u_int*)g_glFramebufferPBO.pixels, x, y, w, h, 0, 0);
+		g_frameCost.readbackMs += GR_CostNow() - t;
 	}
 #endif
 }
@@ -2676,6 +2703,7 @@ void GR_SetScissorState(int enable)
 {
 	if (g_PreviousScissorState == enable)
 		return;
+	g_frameCost.states++;
 
 #if USE_OPENGL
 	if (g_PreviousScissorState)
@@ -2729,6 +2757,7 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 		return;
 
 	g_PreviousOffscreenState = enable;
+	g_frameCost.states++;
 
 #if USE_OPENGL
 	if (enable)
@@ -2779,6 +2808,7 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 		// copy rendering results to VRAM texture
 		{
 			// reat the texture
+			const double t = GR_CostNow();
 			glBindTexture(GL_TEXTURE_2D, g_offscreenRTTexture);
 			//glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
 			PBO_Download(&g_glOffscreenPBO);
@@ -2788,6 +2818,7 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 			GR_CopyRGBAFramebufferToVRAM((u_int*)g_glOffscreenPBO.pixels, 
 				g_PreviousOffscreen.x, g_PreviousOffscreen.y, g_PreviousOffscreen.w, g_PreviousOffscreen.h, 
 				USE_OFFSCREEN_BLIT == 0, 1);
+			g_frameCost.readbackMs += GR_CostNow() - t;
 		}
 
 	}
@@ -2861,6 +2892,7 @@ void GR_StoreFrameBuffer(int x, int y, int w, int h)
 void GR_CopyVRAM(unsigned short* src, int x, int y, int w, int h, int dst_x, int dst_y)
 {
 	vram_need_update = 1;
+	g_frameCost.vramWrites++;
 
 	int stride = w;
 
@@ -2900,6 +2932,8 @@ void GR_UpdateVRAM()
 		return;
 
 	vram_need_update = 0;
+	g_frameCost.vramUploads++;
+	const double t = GR_CostNow();
 
 #if USE_OPENGL
 	g_vramTexture = g_vramTexturesDouble[g_vramTextureIdx];
@@ -2915,6 +2949,7 @@ void GR_UpdateVRAM()
 #endif
 
 #endif
+	g_frameCost.vramMs += GR_CostNow() - t;
 }
 
 // Frame times (PsyX_FrameTimes_Enable): a ring of timer queries, one begun at each scene's start and
@@ -3010,6 +3045,7 @@ extern "C" double PsyX_ThreadSeconds(void)
 
 void GR_SwapWindow()
 {
+	const double t = GR_CostNow();
 #if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
 	// the window's framebuffer bound for the swap: the frame ends with another one bound (VRAM's, the frame
 	// buffer stored back into it), and macOS's GL shows nothing of a swap made so
@@ -3027,6 +3063,11 @@ void GR_SwapWindow()
 #endif
 
 	//glFinish();
+
+	// the scene's cost complete
+	g_frameCost.swapMs += GR_CostNow() - t;
+	g_frameCostLast = g_frameCost;
+	memset(&g_frameCost, 0, sizeof(g_frameCost));
 }
 
 // The depth test is PGXP's, whose vertices have depths. Without it every polygon of the console's is
@@ -3070,6 +3111,7 @@ void GR_SetMeshDepth(int mode)
 	if (g_PreviousMeshDepth == mode)
 		return;
 	g_PreviousMeshDepth = mode;
+	g_frameCost.states++;
 
 #if USE_OPENGL && !USE_PGXP
 	if (mode)
@@ -3101,6 +3143,7 @@ void GR_SetMeshShade(const void* shade)
 
 	if (!s || !sh)
 		return;
+	g_frameCost.uniforms += 5;
 	// by rows here, by columns there
 	if (sh->meshLightLoc != -1)
 		glUniformMatrix3fv(sh->meshLightLoc, 1, GL_TRUE, s->light);
@@ -3130,6 +3173,7 @@ void GR_SetBlendKind(BlendMode blendMode)
 
 	if (!sh || sh->blendKindLoc == -1)
 		return;
+	g_frameCost.uniforms += sh->sharpAxesLoc != -1 ? 2 : 1;
 	glUniform1f(sh->blendKindLoc, blendMode == BM_NONE ? 0.0f : blendMode == BM_COVERAGE ? 1.0f : blendMode == BM_AVERAGE ? 2.0f : 3.0f);
 	if (sh->sharpAxesLoc != -1)
 	{
@@ -3159,6 +3203,7 @@ void GR_SetStencilMode(int drawPrim)
 {
 	if (g_PreviousStencilMode == drawPrim)
 		return;
+	g_frameCost.states++;
 
 	g_PreviousStencilMode = drawPrim;
 
@@ -3180,6 +3225,7 @@ void GR_SetBlendMode(BlendMode blendMode)
 {
 	if (g_PreviousBlendMode == blendMode)
 		return;
+	g_frameCost.states++;
 
 #if USE_OPENGL
 	if (blendMode == BM_NONE)
@@ -3308,6 +3354,8 @@ void GR_UpdateVertexBuffer(const GrVertex* vertices, int num_vertices)
 	}
 
 	//assert(num_vertices <= MAX_VERTEX_BUFFER_SIZE);
+	g_frameCost.tables++;
+	g_frameCost.vertices += num_vertices;
 	GR_BindVertexBuffer();
 
 #if USE_OPENGL
@@ -3319,6 +3367,7 @@ void GR_UpdateVertexBuffer(const GrVertex* vertices, int num_vertices)
 
 void GR_DrawTriangles(int start_vertex, int triangles)
 {
+	g_frameCost.draws++;
 #if USE_OPENGL
 	glDrawArrays(GL_TRIANGLES, start_vertex, triangles * 3);
 #else
