@@ -138,6 +138,8 @@ static struct
 static int g_anchorsOn;
 static int g_anchorShift;	// the packet being parsed: the columns it moves, or 0
 static int g_anchorShiftY;	// and the rows
+static bool g_anchorPlaced;	// it is in an anchor's range or the moved set: drawn where they place it, whatever
+							// the shift (0 too), neither widened to the margins nor cut at the display's edges
 
 void PsyX_Anchor_Set(int slot, const void* start, const void* end, int side)
 {
@@ -366,10 +368,12 @@ static void AnchorShift(const void* packet)
 	}
 	g_anchorShift = 0;
 	g_anchorShiftY = 0;
+	g_anchorPlaced = false;
 	g_movedHidden = 0;
 	NudgeFind(packet);
 	if (g_movedDrawn && MovedFind(packet) && !Anchored(packet))
 	{
+		g_anchorPlaced = true;
 		g_anchorShift = g_movedDrawn->dx;
 		g_anchorShiftY = g_movedDrawn->dy;
 		g_movedHidden = g_movedDrawn->hidden;
@@ -389,6 +393,7 @@ static void AnchorShift(const void* packet)
 		const int side = g_anchors[i].side;
 		if (side && p >= g_anchors[i].start && p < g_anchors[i].end)
 		{
+			g_anchorPlaced = true;
 			g_anchorShift = (side & PSYX_ANCHOR_LEFT) ? -m : (side & PSYX_ANCHOR_RIGHT) ? m : 0;
 			g_anchorShiftY = (side & PSYX_ANCHOR_TOP) ? -r : (side & PSYX_ANCHOR_BOTTOM) ? r : 0;
 			return;
@@ -960,7 +965,7 @@ static void KeepSplit(const GrVertex* vertex, int count)
 {
 	bool kept = false;
 	const bool keep = GR_WideKeep2D();
-	if (keep && !g_primWidened && !g_marginPacket && ActiveAreaOnScreen())
+	if (keep && !g_primWidened && !g_marginPacket && !g_anchorPlaced && ActiveAreaOnScreen())
 	{
 		const float w = (float)activeDispEnv.disp.w;
 		const float h = (float)activeDispEnv.disp.h;
@@ -1219,7 +1224,7 @@ static void WidenEdges(GrVertex* vertex, int count)
 #if USE_SUBPIXEL_VERTICES
 	const int m = GR_WideMargin();
 	const int r = GR_TallMargin();
-	if ((!m && !r) || g_anchorShift || g_anchorShiftY || !ActiveAreaOnScreen())
+	if ((!m && !r) || g_anchorPlaced || !ActiveAreaOnScreen())
 		return;
 
 	for (int i = 0; i < count; i++)
@@ -1270,7 +1275,7 @@ static void WidenEdges(GrVertex* vertex, int count)
 // (from left to right, or top to bottom: LineSwapSourceVerts) point at copies in w0 and w1 if so
 static void WidenLine(VERTTYPE*& p0, VERTTYPE*& p1, VERTTYPE* w0, VERTTYPE* w1)
 {
-	if (!GR_WideKeep2D() || g_anchorShift || g_anchorShiftY || !ActiveAreaOnScreen())
+	if (!GR_WideKeep2D() || g_anchorPlaced || !ActiveAreaOnScreen())
 		return;
 
 	float ofsX, ofsY;

@@ -381,7 +381,10 @@ extern void PsyX_Anchor_Enable(int on);
    PsyX_Moved_Begin starts the set for the frame being built, with the columns and rows its packets
    move by (hidden: not drawn), and PsyX_Moved_Add puts a packet in it. The set holds for what is
    drawn after the scene that frame's display ends (PsyX_EndScene), until the next ends; without a
-   Begin for a frame, nothing is moved. A packet in an anchor's range keeps the anchor's place */
+   Begin for a frame, nothing is moved. A packet in an anchor's range keeps the anchor's place.
+   A packet anchored or in the set, moved or not (dx and dy 0), is drawn where they place it: a shape
+   at the display's edge is not widened to the margins, and one moved past the edges into them is
+   not cut there (PsyX_SetWideKeep2D) */
 extern void PsyX_Moved_Begin(int dx, int dy, int hidden);
 extern void PsyX_Moved_Add(const void* packet);
 
