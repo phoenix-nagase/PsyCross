@@ -62,10 +62,8 @@ RECT16 g_PreviousOffscreen = { 0,0,0,0 };
 
 ShaderID g_PreviousShader = -1;
 
-TextureID g_vramTexturesDouble[2];
 TextureID g_vramTexture;
 TextureID g_rgLutTexture;
-int g_vramTextureIdx = 0;
 
 TextureID g_fbTexture = -1;
 TextureID g_offscreenRTTexture = -1;
@@ -85,8 +83,6 @@ int g_cfg_bilinearFiltering = 0;
 
 extern "C" float g_meshNear;	// PsyX_Mesh.cpp
 
-int vram_need_update = 1;
-int framebuffer_need_update = 0;
 
 // What a scene costs (PsyX_FrameCost_Last): the one being drawn, counted as it goes, and the last ended
 PsyX_FrameCost g_frameCost;
@@ -292,7 +288,6 @@ GLuint		g_glVertexBuffer[2];
 int			g_curVertexBuffer = 0;
 
 GLuint		g_glBlitFramebuffer;
-GrPBO		g_glFramebufferPBO;
 
 GLuint		g_glVRAMFramebuffer;
 
@@ -445,15 +440,13 @@ void GR_Shutdown()
 	glDeleteVertexArrays(2, g_glVertexArray);
 	glDeleteBuffers(2, g_glVertexBuffer);
 
-	PBO_Destroy(&g_glFramebufferPBO);
 	PBO_Destroy(&g_glOffscreenPBO);
 
 	glDeleteFramebuffers(1, &g_glBlitFramebuffer);
 	glDeleteFramebuffers(1, &g_glOffscreenFramebuffer);
 	glDeleteFramebuffers(1, &g_glVRAMFramebuffer);
 
-	GR_DestroyTexture(g_vramTexturesDouble[0]);
-	GR_DestroyTexture(g_vramTexturesDouble[1]);
+	GR_DestroyTexture(g_vramTexture);
 
 	GR_DestroyTexture(g_whiteTexture);
 	GR_DestroyTexture(g_rgLutTexture);
@@ -506,8 +499,6 @@ void GR_BeginScene()
 
 void GR_EndScene()
 {
-	framebuffer_need_update = 1;
-	
 	if (g_dbg_wireframeMode)
 		GR_SetWireframe(0);
 
@@ -2143,11 +2134,7 @@ int GR_InitialisePSX()
 
 	// gen framebuffer
 	{
-		memset(&g_glFramebufferPBO, 0, sizeof(g_glFramebufferPBO));
-		PBO_Init(&g_glFramebufferPBO, GL_RGBA, VRAM_WIDTH, VRAM_HEIGHT, 2);
-		
-		// make a special texture
-		// it will be resized later
+		// the frames stored (GR_StoreFrameBuffer), at their places in VRAM
 		glGenTextures(1, &g_fbTexture);
 		{
 			glBindTexture(GL_TEXTURE_2D, g_fbTexture);
@@ -2204,25 +2191,17 @@ int GR_InitialisePSX()
 		}
 	}
 
-	// gen VRAM textures.
-	// double-buffered
+	// gen VRAM's texture: one, updated a rectangle at a time (GR_UpdateVRAM)
 	{
-		int i;
+		glGenTextures(1, &g_vramTexture);
 
-		glGenTextures(2, g_vramTexturesDouble);
+		glBindTexture(GL_TEXTURE_2D, g_vramTexture);
 
-		for(i = 0; i < 2; i++)
-		{
-			glBindTexture(GL_TEXTURE_2D, g_vramTexturesDouble[i]);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-
-			// set storage size
-			glTexImage2D(GL_TEXTURE_2D, 0, VRAM_INTERNAL_FORMAT, VRAM_WIDTH, VRAM_HEIGHT, 0, VRAM_FORMAT, GL_UNSIGNED_BYTE, NULL);
-		}
-
-		g_vramTexture = g_vramTexturesDouble[0];
+		// set storage size
+		glTexImage2D(GL_TEXTURE_2D, 0, VRAM_INTERNAL_FORMAT, VRAM_WIDTH, VRAM_HEIGHT, 0, VRAM_FORMAT, GL_UNSIGNED_BYTE, NULL);
 
 		glBindTexture(GL_TEXTURE_2D, 0);
 
@@ -2508,8 +2487,7 @@ void GR_DestroyTexture(TextureID texture)
 
 void GR_ClearVRAM(int x, int y, int w, int h, unsigned char r, unsigned char g, unsigned char b)
 {
-	vram_need_update = 1;
-	g_frameCost.vramWrites++;
+	GR_VRAMWrite(x, y, w, h);
 
 	u_short* dst = vram + x + y * VRAM_WIDTH;
 
@@ -2536,8 +2514,6 @@ void GR_ClearVRAM(int x, int y, int w, int h, unsigned char r, unsigned char g, 
 // target's room on those sides too (a wide view's margins belong to their display)
 void GR_Clear(int x, int y, int w, int h, unsigned char r, unsigned char g, unsigned char b)
 {
-	framebuffer_need_update = 1;
-
 #if USE_OPENGL
 	GLint bound = 0;
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
@@ -2618,8 +2594,169 @@ extern "C" void PsyX_VRAM_ClippedCount(unsigned int* clipped)
 	*clipped = g_vramCopiesClipped;
 }
 
+// VRAM's texture is kept as the CPU's copy (vram) is written, a rectangle at a time: the rectangles written
+// since the last upload (GR_UpdateVRAM) are uploaded, not the whole of it. (It was uploaded whole at each
+// change: 4 MB a frame where a game changes a palette each frame, the GL making the CPU wait for the GPU
+// to be done with the texture first.) More rectangles than are kept: the whole
+#define VRAM_DIRTY_MAX	16
+#if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
+#define VRAM_ROW_LENGTH	1
+#else
+#define VRAM_ROW_LENGTH	0
+#endif
+static RECT16 g_vramDirty[VRAM_DIRTY_MAX];
+static int g_vramDirtyCount = 0;
+static bool g_vramDirtyAll = true;
+
+// The frames the GPU has stored in VRAM (GR_StoreFrameBuffer) that the CPU's copy does not have yet
+#define VRAM_STALE_MAX	8
+static RECT16 g_vramStale[VRAM_STALE_MAX];
+static int g_vramStaleCount = 0;
+
+static bool GR_VRAMClip(int& x, int& y, int& w, int& h)
+{
+	if (x < 0) { w += x; x = 0; }
+	if (y < 0) { h += y; y = 0; }
+	if (x + w > VRAM_WIDTH) w = VRAM_WIDTH - x;
+	if (y + h > VRAM_HEIGHT) h = VRAM_HEIGHT - y;
+	return w > 0 && h > 0;
+}
+
+static inline RECT16 GR_Rect(int x, int y, int w, int h)
+{
+	RECT16 r;
+	r.x = (short)x;
+	r.y = (short)y;
+	r.w = (short)w;
+	r.h = (short)h;
+	return r;
+}
+
+static inline bool GR_RectsMeet(const RECT16& r, int x, int y, int w, int h)
+{
+	return x < r.x + r.w && r.x < x + w && y < r.y + r.h && r.y < y + h;
+}
+
+static inline bool GR_RectHolds(int x, int y, int w, int h, const RECT16& r)
+{
+	return x <= r.x && y <= r.y && x + w >= r.x + r.w && y + h >= r.y + r.h;
+}
+
+// The CPU's copy written at a rectangle: to be uploaded
+static void GR_VRAMWritten(int x, int y, int w, int h)
+{
+	if (g_vramDirtyAll || !GR_VRAMClip(x, y, w, h))
+		return;
+	for (int i = 0; i < g_vramDirtyCount; i++)
+	{
+		if (GR_RectHolds(g_vramDirty[i].x, g_vramDirty[i].y, g_vramDirty[i].w, g_vramDirty[i].h, GR_Rect(x, y, w, h)))
+			return;
+	}
+	if (g_vramDirtyCount == VRAM_DIRTY_MAX)
+	{
+		g_vramDirtyAll = true;
+		g_vramDirtyCount = 0;
+		return;
+	}
+	g_vramDirty[g_vramDirtyCount++] = GR_Rect(x, y, w, h);
+}
+
+void GR_CopyRGBAFramebufferToVRAM(u_int* src, int x, int y, int w, int h, int update_vram, int flip_y);
+
+// A stored frame read back into the CPU's copy, and uploaded with the rest
+static void GR_VRAMReadBack(const RECT16& r)
+{
+#if USE_OPENGL && USE_FRAMEBUFFER_BLIT
+	const double t = GR_CostNow();
+	g_frameCost.readbacks++;
+
+	u_int* pixels = (u_int*)malloc((size_t)r.w * r.h * sizeof(u_int));
+	if (!pixels)
+		return;
+	GLint read = 0;
+	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, g_glBlitFramebuffer);
+	glReadPixels(r.x, r.y, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+	GR_CopyRGBAFramebufferToVRAM(pixels, r.x, r.y, r.w, r.h, 0, 0);
+	GR_VRAMWritten(r.x, r.y, r.w, r.h);
+	free(pixels);
+
+	g_frameCost.readbackMs += GR_CostNow() - t;
+#else
+	(void)r;
+#endif
+}
+
+// A frame stored on the GPU at a rectangle: the CPU's copy behind there until it is read back. One that
+// covers a stored frame takes its place
+static void GR_VRAMStored(int x, int y, int w, int h)
+{
+	if (!GR_VRAMClip(x, y, w, h))
+		return;
+	for (int i = 0; i < g_vramStaleCount;)
+	{
+		if (GR_RectHolds(x, y, w, h, g_vramStale[i]))
+			g_vramStale[i] = g_vramStale[--g_vramStaleCount];
+		else
+			i++;
+	}
+	if (g_vramStaleCount == VRAM_STALE_MAX)
+	{
+		// (not seen: a game shows a few display areas) the oldest read back to make room
+		GR_VRAMReadBack(g_vramStale[0]);
+		g_vramStale[0] = g_vramStale[--g_vramStaleCount];
+	}
+	g_vramStale[g_vramStaleCount++] = GR_Rect(x, y, w, h);
+}
+
+int GR_VRAMStaleAt(int x, int y, int w, int h)
+{
+	for (int i = 0; i < g_vramStaleCount; i++)
+	{
+		if (GR_RectsMeet(g_vramStale[i], x, y, w, h))
+			return 1;
+	}
+	return 0;
+}
+
+// The CPU's copy made current within a rectangle: the frames stored there read back
+void GR_VRAMFetch(int x, int y, int w, int h)
+{
+	for (int i = 0; i < g_vramStaleCount;)
+	{
+		if (GR_RectsMeet(g_vramStale[i], x, y, w, h))
+		{
+			const RECT16 r = g_vramStale[i];
+			g_vramStale[i] = g_vramStale[--g_vramStaleCount];
+			GR_VRAMReadBack(r);
+		}
+		else
+			i++;
+	}
+}
+
+// The CPU's copy about to be written at a rectangle: a stored frame it covers whole is let go, one it covers
+// in part is read back first (the rest of it is kept as the frame was)
+void GR_VRAMWrite(int x, int y, int w, int h)
+{
+	g_frameCost.vramWrites++;
+	for (int i = 0; i < g_vramStaleCount;)
+	{
+		if (GR_RectHolds(x, y, w, h, g_vramStale[i]))
+			g_vramStale[i] = g_vramStale[--g_vramStaleCount];
+		else
+			i++;
+	}
+	GR_VRAMFetch(x, y, w, h);
+	GR_VRAMWritten(x, y, w, h);
+}
+
 void GR_CopyRGBAFramebufferToVRAM(u_int* src, int x, int y, int w, int h, int update_vram, int flip_y)
 {
+	// (to be uploaded: what is drawn off screen)
+	if (update_vram)
+		GR_VRAMWrite(x, y, w, h);
 	if (x < 0 || y < 0 || x + w > VRAM_WIDTH || y + h > VRAM_HEIGHT)
 		g_vramCopiesClipped++;
 
@@ -2666,37 +2803,13 @@ void GR_CopyRGBAFramebufferToVRAM(u_int* src, int x, int y, int w, int h, int up
 
 	free(fb);
 
-	if (update_vram)
-		vram_need_update = 1;
 }
 
+// The CPU's copy of VRAM made whole: the frames the GPU has stored and it has not read back (a GPU dump's
+// VRAM, say)
 void GR_ReadFramebufferDataToVRAM()
 {
-	int x, y, w, h;
-	if (!framebuffer_need_update)
-		return;
-
-	framebuffer_need_update = 0;
-
-	x = g_PreviousFramebuffer.x;
-	y = g_PreviousFramebuffer.y;
-	w = g_PreviousFramebuffer.w;
-	h = g_PreviousFramebuffer.h;
-
-	// now we can read it back to VRAM texture
-
-#if USE_OPENGL && defined(USE_PBO)
-	// read the texture
-	if(g_glFramebufferPBO.pixels)
-	{
-		const double t = GR_CostNow();
-		glBindTexture(GL_TEXTURE_2D, g_fbTexture);
-		PBO_Download(&g_glFramebufferPBO);
-		glBindTexture(GL_TEXTURE_2D, 0);
-		GR_CopyRGBAFramebufferToVRAM((u_int*)g_glFramebufferPBO.pixels, x, y, w, h, 0, 0);
-		g_frameCost.readbackMs += GR_CostNow() - t;
-	}
-#endif
+	GR_VRAMFetch(0, 0, VRAM_WIDTH, VRAM_HEIGHT);
 }
 
 void GR_SetScissorState(int enable)
@@ -2817,7 +2930,7 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 			// Don't forcely update VRAM
 			GR_CopyRGBAFramebufferToVRAM((u_int*)g_glOffscreenPBO.pixels, 
 				g_PreviousOffscreen.x, g_PreviousOffscreen.y, g_PreviousOffscreen.w, g_PreviousOffscreen.h, 
-				USE_OFFSCREEN_BLIT == 0, 1);
+				1, 1);
 			g_frameCost.readbackMs += GR_CostNow() - t;
 		}
 
@@ -2825,80 +2938,52 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 #endif
 }
 
+// The frame drawn at a display area stored at its place in VRAM: on the GPU, in g_fbTexture (VRAM's size),
+// downscaled from the screen's render target, as the console's frame buffer holds it. The CPU's copy and
+// VRAM's texture have it only once it is read back (GR_VRAMFetch), which a game's reading VRAM there, its
+// writing there in part, or a texture or palette drawn from there makes happen: not at each frame, which
+// made the CPU wait for the GPU to finish the frame, each frame
 void GR_StoreFrameBuffer(int x, int y, int w, int h)
 {
 #if USE_OPENGL
-	// set storage size first
-	if (g_PreviousFramebuffer.w != w ||
-		g_PreviousFramebuffer.h != h)
-	{
-		glBindTexture(GL_TEXTURE_2D, g_fbTexture);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-		glBindTexture(GL_TEXTURE_2D, 0);
-	}
-
 	g_PreviousFramebuffer.x = x;
 	g_PreviousFramebuffer.y = y;
 	g_PreviousFramebuffer.w = w;
 	g_PreviousFramebuffer.h = h;
 
 #if USE_FRAMEBUFFER_BLIT
-	glBindFramebuffer(GL_FRAMEBUFFER, g_glBlitFramebuffer);
+	// setup draw and read framebuffers
+	int sx, sy, sw, sh;
+	GR_ScreenRect(x, y, w, h, &sx, &sy, &sw, &sh);
 
-	// before drawing set source and target
-	{
-		// setup draw and read framebuffers
-		int sx, sy, sw, sh;
-		GR_ScreenRect(x, y, w, h, &sx, &sy, &sw, &sh);
+	// (a multisampled screen's resolved copy: a blit from many samples cannot scale)
+	GR_ResolveScreen(sx, sy, sw, sh);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, g_screenSamples > 1 ? g_glScreenResolveFramebuffer : g_glScreenFramebuffer);	// source is the screen
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glBlitFramebuffer);
 
-		// (a multisampled screen's resolved copy: a blit from many samples cannot scale)
-		GR_ResolveScreen(sx, sy, sw, sh);
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, g_screenSamples > 1 ? g_glScreenResolveFramebuffer : g_glScreenFramebuffer);	// source is the screen
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glBlitFramebuffer);
+	// the screen's top row at the area's first: the rows read back in VRAM's order
+	glBlitFramebuffer(sx, sy, sx + sw, sy + sh, x, y + h, x + w, y, GL_COLOR_BUFFER_BIT, GL_LINEAR);
 
-		glBlitFramebuffer(sx, sy, sx + sw, sy + sh, x, y + h, x + w, y, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-
-		// Blit framebuffer to VRAM screen area
-
-		// before drawing set source and target
-		glBindFramebuffer(GL_FRAMEBUFFER, g_glVRAMFramebuffer);
-
-		// rebind vram texture
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_vramTexture, 0);
-
-		// setup draw and read framebuffers
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, g_glBlitFramebuffer);					// source is backbuffer
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glVRAMFramebuffer);
-
-		glBlitFramebuffer(0, 0, w, h,
-			x, y + h, x + w, y,
-			GL_COLOR_BUFFER_BIT, GL_NEAREST);
-
-		
-		// done, unbind
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-	}
+	// done, unbind
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 
 	// after drawing
 	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
-	glFlush();
-#endif
 
-	GR_ReadFramebufferDataToVRAM();
+	GR_VRAMStored(x, y, w, h);
+#endif
 #endif
 }
 
 void GR_CopyVRAM(unsigned short* src, int x, int y, int w, int h, int dst_x, int dst_y)
 {
-	vram_need_update = 1;
-	g_frameCost.vramWrites++;
-
 	int stride = w;
 
 	if (!src)
 	{
-		framebuffer_need_update = 1;
+		// from VRAM itself (MoveImage): what the GPU stored there first
+		GR_VRAMFetch(x, y, w, h);
 
 		src = vram;
 		stride = VRAM_WIDTH;
@@ -2906,6 +2991,7 @@ void GR_CopyVRAM(unsigned short* src, int x, int y, int w, int h, int dst_x, int
 
 	src += x + y * stride;
 
+	GR_VRAMWrite(dst_x, dst_y, w, h);
 	unsigned short* dst = vram + dst_x + dst_y * VRAM_WIDTH;
 
 	for (int i = 0; i < h; i++) {
@@ -2917,6 +3003,8 @@ void GR_CopyVRAM(unsigned short* src, int x, int y, int w, int h, int dst_x, int
 
 void GR_ReadVRAM(unsigned short* dst, int x, int y, int dst_w, int dst_h)
 {
+	GR_VRAMFetch(x, y, dst_w, dst_h);
+
 	unsigned short* src = vram + x + VRAM_WIDTH * y;
 
 	for (int i = 0; i < dst_h; i++) {
@@ -2928,27 +3016,41 @@ void GR_ReadVRAM(unsigned short* dst, int x, int y, int dst_w, int dst_h)
 
 void GR_UpdateVRAM()
 {
-	if (!vram_need_update)
+	if (!g_vramDirtyAll && !g_vramDirtyCount)
 		return;
 
-	vram_need_update = 0;
-	g_frameCost.vramUploads++;
 	const double t = GR_CostNow();
 
 #if USE_OPENGL
-	g_vramTexture = g_vramTexturesDouble[g_vramTextureIdx];
-	g_vramTextureIdx++;
-	g_vramTextureIdx &= 1;
-
 	glBindTexture(GL_TEXTURE_2D, g_vramTexture);
 
-#if defined(RENDERER_OGL)
-	glTexImage2D(GL_TEXTURE_2D, 0, VRAM_INTERNAL_FORMAT, VRAM_WIDTH, VRAM_HEIGHT, 0, VRAM_FORMAT, GL_UNSIGNED_BYTE, vram);
+	if (g_vramDirtyAll)
+	{
+		g_frameCost.vramUploads++;
+		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VRAM_WIDTH, VRAM_HEIGHT, VRAM_FORMAT, GL_UNSIGNED_BYTE, vram);
+	}
+	else
+	{
+		for (int i = 0; i < g_vramDirtyCount; i++)
+		{
+			const RECT16& r = g_vramDirty[i];
+			g_frameCost.vramRects++;
+			g_frameCost.vramBytes += (unsigned int)(r.w * r.h * sizeof(u_short));
+#if VRAM_ROW_LENGTH
+			glPixelStorei(GL_UNPACK_ROW_LENGTH, VRAM_WIDTH);
+			glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, VRAM_FORMAT, GL_UNSIGNED_BYTE, vram + r.x + r.y * VRAM_WIDTH);
+			glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 #else
-	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, VRAM_WIDTH, VRAM_HEIGHT, VRAM_FORMAT, GL_UNSIGNED_BYTE, vram);
+			// whole rows, where the GL cannot skip along one (OpenGL ES 2)
+			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, r.y, VRAM_WIDTH, r.h, VRAM_FORMAT, GL_UNSIGNED_BYTE, vram + r.y * VRAM_WIDTH);
 #endif
+		}
+	}
 
+	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
 #endif
+	g_vramDirtyAll = false;
+	g_vramDirtyCount = 0;
 	g_frameCost.vramMs += GR_CostNow() - t;
 }
 

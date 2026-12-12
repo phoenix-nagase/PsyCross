@@ -48,7 +48,6 @@ int DrawSync(int mode)
 {
 	// Update VRAM seems needed to be here
 	GR_UpdateVRAM();
-	GR_ReadFramebufferDataToVRAM();
 
 	if (g_splitIndex > 0)// && g_GPUDisabledState == 0) // don't do flips if nothing to draw.
 	{
@@ -78,7 +77,6 @@ int LoadImage2(RECT16* rect, u_long* p)
 
 	// simulate immediate mode
 	GR_UpdateVRAM();
-	GR_ReadFramebufferDataToVRAM();
 
 	return 0;
 }

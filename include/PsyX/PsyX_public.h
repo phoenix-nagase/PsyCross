@@ -297,6 +297,8 @@ typedef struct
 								   scissor, depth test, render target */
 	unsigned int uniforms;		/* uniform values set between the draws */
 	unsigned int vramUploads;	/* VRAM's texture uploaded from the CPU's copy, whole */
+	unsigned int vramRects;		/* rectangles of it uploaded */
+	unsigned int vramBytes;		/* the bytes of those */
 	unsigned int vramWrites;	/* writes to the CPU's copy of VRAM: images loaded, moved, cleared */
 	unsigned int readbacks;		/* pictures read back from the GL into the CPU's copy of VRAM */
 	double parseMs;				/* the CPU's milliseconds: the lists turned into vertices and draws, */

@@ -1683,6 +1683,53 @@ static void Between_BatchHook();
 static int g_betOpenScene();
 static int g_betOpenSceneSet(int scene);
 
+// A texture or palette drawn from where a frame was stored (GR_StoreFrameBuffer) and not read back yet: it
+// is read back, and VRAM's texture has it, before the splits are drawn (their vertices in vertices). Each triangle's texels and palette, by its corners' places in the texture
+static void FetchSampled(const GrVertex* vertices, const GPUDrawSplit* splits, int count)
+{
+	if (!GR_VRAMStaleAt(0, 0, VRAM_WIDTH, VRAM_HEIGHT))
+		return;
+	bool fetched = false;
+	for (int i = 0; i < count; i++)
+	{
+		const GPUDrawSplit& split = splits[i];
+		if (split.textureId != g_vramTexture || split.texFormat > TF_16_BIT)
+			continue;
+		// a texel's place in VRAM: 4, 2 or 1 a column
+		const int shift = split.texFormat == TF_4_BIT ? 2 : split.texFormat == TF_8_BIT ? 1 : 0;
+		const int entries = split.texFormat == TF_4_BIT ? 16 : split.texFormat == TF_8_BIT ? 256 : 0;
+		for (int v = split.startVertex; v + 2 < split.startVertex + split.numVerts; v += 3)
+		{
+			const GrVertex* t = &vertices[v];
+			const int page = (int)t->page, clut = (int)t->clut;
+			int u0 = t[0].u, u1 = t[0].u, v0 = t[0].v, v1 = t[0].v;
+			for (int k = 1; k < 3; k++)
+			{
+				u0 = t[k].u < u0 ? t[k].u : u0;
+				u1 = t[k].u > u1 ? t[k].u : u1;
+				v0 = t[k].v < v0 ? t[k].v : v0;
+				v1 = t[k].v > v1 ? t[k].v : v1;
+			}
+			const int px = (page & 15) * 64 + (u0 >> shift), py = (page >> 4) * 256 + v0;
+			const int pw = ((u1 - u0) >> shift) + 1, ph = v1 - v0 + 1;
+			if (GR_VRAMStaleAt(px, py, pw, ph))
+			{
+				GR_VRAMFetch(px, py, pw, ph);
+				fetched = true;
+			}
+			if (entries && GR_VRAMStaleAt((clut & 63) * 16, clut >> 6, entries, 1))
+			{
+				GR_VRAMFetch((clut & 63) * 16, clut >> 6, entries, 1);
+				fetched = true;
+			}
+			if (!GR_VRAMStaleAt(0, 0, VRAM_WIDTH, VRAM_HEIGHT))
+				break;
+		}
+	}
+	if (fetched)
+		GR_UpdateVRAM();
+}
+
 //
 // Draws all polygons after AggregatePTAG
 //
@@ -1719,6 +1766,8 @@ void DrawAllSplits()
 
 	if (g_betOpenScene())
 		Between_BatchHook();
+
+	FetchSampled(g_vertexBuffer, g_splits + 1, g_splitIndex);
 
 	// next code ideally should be called before EndScene
 	const double t = GR_CostNow();
@@ -3387,6 +3436,8 @@ static void Between_Render(const BetweenScene& now, const BetweenScene* before, 
 				v.b = (u_char)lroundf(BetweenLerp(w.b, v.b, t));
 			}
 		}
+		if (!b.splits.empty())
+			FetchSampled(g_vertexBuffer, &b.splits[0], (int)b.splits.size());
 		GR_UpdateVertexBuffer(g_vertexBuffer, b.count);
 		for (const GPUDrawSplit& split : b.splits)
 		{

@@ -205,6 +205,9 @@ extern void			GR_ReadVRAM(unsigned short* dst, int x, int y, int dst_w, int dst_
 
 extern void			GR_StoreFrameBuffer(int x, int y, int w, int h);
 extern void			GR_UpdateVRAM();
+extern void			GR_VRAMFetch(int x, int y, int w, int h);		// the CPU's copy made current there: the frames stored there read back
+extern void			GR_VRAMWrite(int x, int y, int w, int h);		// the CPU's copy about to be written there
+extern int			GR_VRAMStaleAt(int x, int y, int w, int h);	// whether a frame stored there is not read back yet
 extern void			GR_ReadFramebufferDataToVRAM();
 
 extern TextureID	GR_CreateRGBATexture(int width, int height, u_char* data /*= nullptr*/);
