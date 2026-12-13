@@ -4019,8 +4019,8 @@ void GR_UpdateVertexBuffer(const GrVertex* vertices, int num_vertices)
 	// fresh storage of these vertices' size, given them in the same call: the GL keeps the old for the
 	// draws not yet done, rather than waiting for them (a frame draws a few tables into the two buffers,
 	// the GPU still drawing the last). The buffer's whole room given up and its start written after
-	// (glBufferData of 3.4 MB, then glBufferSubData) cost a fresh 3.4 MB a table: on Windows' Mesa four
-	// times the upload of the vertices alone
+	// (glBufferData of 3.4 MB, then glBufferSubData) cost a fresh 3.4 MB a table: on Windows' Mesa ten
+	// times the upload of the vertices alone (0.52 ms against 0.05 for 24,000)
 	glBufferData(GL_ARRAY_BUFFER, num_vertices * sizeof(GrVertex), vertices, GL_STREAM_DRAW);
 #else
 #error
