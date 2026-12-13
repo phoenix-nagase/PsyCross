@@ -372,6 +372,12 @@ int GR_InitialiseGLContext(char* windowName, int fullscreen)
 		eprinterr("Failed to initialise SDL window!\n");
 		return 0;
 	}
+
+#if defined(__ANDROID__)
+	// the window is the activity's surface, at the screen's size, whatever size was asked for
+	SDL_GetWindowSize(g_window, &g_windowWidth, &g_windowHeight);
+	eprintf("window: %dx%d\n", g_windowWidth, g_windowHeight);
+#endif
 	
 #if defined(RENDERER_OGLES)
 

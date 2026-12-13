@@ -240,9 +240,15 @@ static int SDLCALL PsyX_Sys_Background(void* userdata, SDL_Event* event)
 {
 	(void)userdata;
 	if (event->type == SDL_APP_WILLENTERBACKGROUND)
+	{
 		SDL_AtomicSet(&g_intrPaused, 1);
+		eprintinfo("in the background: vblanks paused\n");
+	}
 	else if (event->type == SDL_APP_DIDENTERFOREGROUND)
+	{
 		SDL_AtomicSet(&g_intrPaused, 0);
+		eprintinfo("in the foreground: vblanks resumed\n");
+	}
 	return 1;
 }
 
