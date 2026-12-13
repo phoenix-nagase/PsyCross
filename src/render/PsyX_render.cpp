@@ -594,6 +594,7 @@ PSXGPU_Shader g_gpu_shader_4;
 PSXGPU_Shader g_gpu_shader_8;
 PSXGPU_Shader g_gpu_shader_16;
 PSXGPU_Shader g_gpu_shader_32_rgba;
+PSXGPU_Shader g_gpu_shader_vector;
 
 #if USE_OPENGL
 
@@ -989,12 +990,32 @@ GLint u_texelSizeLoc;
 	"	uniform float blendKind;\n"\
 	"	uniform vec2 sharpAxes;\n"\
 	GPU_SHARP_SAMPLE\
+	"	// a 2D picture's texels doubled by the Scale2x rule (PsyX_SetPictureFilter): a quarter of a texel\n"\
+	"	// is its neighbours' colour where the two neighbours next to that quarter are the same colour and\n"\
+	"	// the two opposite differ from them (a diagonal edge's step filled), else the texel's own; the\n"\
+	"	// colours compared as the palette gives them, none from outside v_rect\n"\
+	"	vec4 scale2xTextureSample(vec2 P) {\n"\
+	"		vec2 lo = floor(v_rect.xy + 0.5);\n"\
+	"		vec2 hi = floor(v_rect.zw + 0.5);\n"\
+	"		vec2 T = clamp(floor(P), lo, hi);\n"\
+	"		vec2 q = step(vec2(0.5), P - floor(P)) * 2.0 - vec2(1.0);\n"\
+	"		vec2 E = samplePSX(T + vec2(0.5));\n"\
+	"		vec2 H = samplePSX(clamp(T + vec2(q.x, 0.0), lo, hi) + vec2(0.5));\n"\
+	"		vec2 V = samplePSX(clamp(T + vec2(0.0, q.y), lo, hi) + vec2(0.5));\n"\
+	"		vec2 H2 = samplePSX(clamp(T - vec2(q.x, 0.0), lo, hi) + vec2(0.5));\n"\
+	"		vec2 V2 = samplePSX(clamp(T - vec2(0.0, q.y), lo, hi) + vec2(0.5));\n"\
+	"		vec2 C = (H == V && H != H2 && V != V2) ? H : E;\n"\
+	"		if (C.r + C.g == 0.0) { discard; }\n"\
+	"		vec4 t = lut(C);\n"\
+	"		t.w = 1.0 - t.w;\n"\
+	"		return t;\n"\
+	"	}\n"\
 	"	uniform int bilinearFilter;\n"\
 	"	void main() {\n"\
 	"		meshCut();\n"\
-	"		vec4 color = (v_filter > 1.5) ? sharpTextureSample(v_texcoord.xy) : (v_average > 0.5) ? averagedTextureSample(v_texcoord.xy) : (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
+	"		vec4 color = (v_filter > 2.5) ? scale2xTextureSample(v_texcoord.xy) : (v_filter > 1.5) ? sharpTextureSample(v_texcoord.xy) : (v_average > 0.5) ? averagedTextureSample(v_texcoord.xy) : (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
 	"		// not see-through, in a split drawn by its fragments' shares (a sharp 2D one): whole\n"\
-	"		if (blendKind > 0.5 && blendKind < 1.5 && v_filter < 1.5 && v_average < 0.5) color.w = 1.0;\n"\
+	"		if (blendKind > 0.5 && blendKind < 1.5 && (v_filter < 1.5 || v_filter > 2.5) && v_average < 0.5) color.w = 1.0;\n"\
 	"		fragColor = dither(meshShade(color));\n"\
 	GPU_MESH_DEPTH\
 	"	}\n"
@@ -1014,15 +1035,66 @@ static const char* gpu_shader_common = R"(
 const char* gpu_shader_4 = GPU_FRAGMENT_SAMPLE_SHADER(4);
 const char* gpu_shader_8 = GPU_FRAGMENT_SAMPLE_SHADER(8);
 const char* gpu_shader_16 = GPU_FRAGMENT_SAMPLE_SHADER(16);
+// A custom texture's fragment (DR_PSYX_TEX: a movie's frames). rgbaFilter (PsyX_SetRGBAFilter): 0 the
+// nearest texel, as it always was (the texel i about the place i); 1 the four texels about the place
+// blended (bilinear), 2 the sixteen about it by Catmull-Rom's cubic, which keeps edges crisper than the
+// blend; both with the texel i from the place i to i + 1, its middle at i + 0.5, and no texel taken
+// from outside the texture (a picture's texture has a margin of two of its own about it)
 const char* gpu_shader_32_rgba = 
 	"	uniform sampler2D s_texture;\n"\
 	"	uniform vec2 texelSize;\n"\
+	"	uniform float rgbaFilter;\n"\
+	"	vec4 rgbaTexel(vec2 t) {\n"\
+	"		return texture2D(s_texture, (clamp(t, vec2(0.0), vec2(1.0) / texelSize - vec2(1.0)) + vec2(0.5)) * texelSize);\n"\
+	"	}\n"\
+	"	vec4 cubicWeights(float f) {\n"\
+	"		float f2 = f * f, f3 = f2 * f;\n"\
+	"		return vec4(-0.5 * f3 + f2 - 0.5 * f, 1.5 * f3 - 2.5 * f2 + 1.0, -1.5 * f3 + 2.0 * f2 + 0.5 * f, 0.5 * f3 - 0.5 * f2);\n"\
+	"	}\n"\
 	"	void main() {\n"\
 	"		meshCut();\n"\
-	"		vec2 tc = v_texcoord.xy * texelSize + texelSize * 0.5;\n"\
-	"		vec4 color = texture2D(s_texture, tc);\n"\
+	"		vec4 color;\n"\
+	"		if (rgbaFilter < 0.5) {\n"\
+	"			vec2 tc = v_texcoord.xy * texelSize + texelSize * 0.5;\n"\
+	"			color = texture2D(s_texture, tc);\n"\
+	"		} else {\n"\
+	"			vec2 Q = v_texcoord.xy - vec2(0.5);\n"\
+	"			vec2 base = floor(Q);\n"\
+	"			vec2 f = Q - base;\n"\
+	"			if (rgbaFilter < 1.5) {\n"\
+	"				color = mix(mix(rgbaTexel(base), rgbaTexel(base + vec2(1.0, 0.0)), f.x),\n"\
+	"					mix(rgbaTexel(base + vec2(0.0, 1.0)), rgbaTexel(base + vec2(1.0)), f.x), f.y);\n"\
+	"			} else {\n"\
+	"				vec4 wx = cubicWeights(f.x), wy = cubicWeights(f.y);\n"\
+	"				color = vec4(0.0);\n"\
+	"				for (int j = 0; j < 4; j++) {\n"\
+	"					vec4 row = vec4(0.0);\n"\
+	"					for (int i = 0; i < 4; i++)\n"\
+	"						row += rgbaTexel(base + vec2(float(i) - 1.0, float(j) - 1.0)) * wx[i];\n"\
+	"					color += row * wy[j];\n"\
+	"				}\n"\
+	"				color = clamp(color, 0.0, 1.0);\n"\
+	"			}\n"\
+	"		}\n"\
 	"		fragColor = dither(meshShade(color));\n"\
 	GPU_MESH_DEPTH\
+	"	}\n";
+
+// A vector shape's mask (PsyX_Vector.h): the texel at the vertex's a_rect (its place across in x and
+// 256 times z, down in y and w) is the pixel's share of the shape, drawn in the vertex's colour as a
+// sharp 2D texel is: by its share where it is not see-through or averaged (half of it), times its
+// share where it is added or subtracted
+const char* gpu_shader_vector =
+	"	uniform sampler2D s_texture;\n"\
+	"	uniform vec2 texelSize;\n"\
+	"	uniform float blendKind;\n"\
+	"	void main() {\n"\
+	"		vec2 tc = (v_rect.xy + v_rect.zw * 256.0) * texelSize;\n"\
+	"		float share = texture2D(s_texture, tc).r;\n"\
+	"		if (share <= 0.0) { discard; }\n"\
+	"		if (blendKind > 2.5) fragColor = vec4(v_color.rgb * share, share);\n"\
+	"		else if (blendKind > 1.5) fragColor = vec4(v_color.rgb, 0.5 * share);\n"\
+	"		else fragColor = vec4(v_color.rgb, share);\n"\
 	"	}\n";
 
 #if USE_PGXP
@@ -1071,7 +1143,7 @@ const char* gpu_shader_32_rgba =
 	"		v_texcoord = a_texcoord;\n"\
 	"		v_texcoord.xy += a_extra.xy * 0.5;\n"\
 	"		v_rect = a_rect;\n"\
-	"		v_filter = a_extra.w > 4.5 ? 2.0 : ((a_extra.w > 1.5 && a_extra.w < 2.5) || a_extra.w > 3.5) ? 1.0 : 0.0;\n"\
+	"		v_filter = a_extra.w > 6.5 ? 3.0 : a_extra.w > 5.5 ? 1.0 : a_extra.w > 4.5 ? 2.0 : ((a_extra.w > 1.5 && a_extra.w < 2.5) || a_extra.w > 3.5) ? 1.0 : 0.0;\n"\
 	"		v_average = (a_extra.w > 2.5 && a_extra.w < 4.5) ? 1.0 : 0.0;\n"\
 	"		v_depth = a_zw.y;\n"\
 	"		v_far = a_far.xy;\n"\
@@ -1346,6 +1418,14 @@ void PsyX_UpdateRGBATexture(unsigned int texture, int width, int height, const u
 {
 	glBindTexture(GL_TEXTURE_2D, texture);
 	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
+}
+
+// Rows of an RGBA texture written: `rows` of them from y, each `width` texels
+void GR_UpdateRGBATextureRows(TextureID texture, int width, int y, int rows, const unsigned char* rgba)
+{
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, width, rows, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
 }
 
@@ -2207,6 +2287,7 @@ void GR_InitialisePSXShaders()
 	GR_CompilePSXShader(&g_gpu_shader_8, gpu_shader_8);
 	GR_CompilePSXShader(&g_gpu_shader_16, gpu_shader_16);
 	GR_CompilePSXShader(&g_gpu_shader_32_rgba, gpu_shader_32_rgba);
+	GR_CompilePSXShader(&g_gpu_shader_vector, gpu_shader_vector);
 }
 
 void GR_InitRG8LUT()
@@ -2486,6 +2567,14 @@ void GR_SetShader(const ShaderID shader)
 }
 
 
+// How custom textures are filtered (PsyX_SetRGBAFilter)
+int g_rgbaFilter = 0;
+
+extern "C" void PsyX_SetRGBAFilter(int mode)
+{
+	g_rgbaFilter = mode < 0 ? 0 : mode > 2 ? 2 : mode;
+}
+
 // The shader GR_SetTexture chose last: GR_SetMeshShade's uniforms are its
 static const PSXGPU_Shader* g_curPsxShader = NULL;
 
@@ -2496,6 +2585,7 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 	GLint bilinearFilterLoc = 0;
 	GLint meshNearLoc = -1;
 	GLint ditherLoc = -1;
+	static GLint rgbaFilterLoc = -1;
 	switch (texFormat)
 	{
 	case TF_4_BIT:
@@ -2545,6 +2635,19 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		texLoc = g_gpu_shader_32_rgba.texLoc;
 		lutLoc = -1;
 		u_texelSizeLoc = g_gpu_shader_32_rgba.texelSizeLoc;
+		rgbaFilterLoc = glGetUniformLocation(g_gpu_shader_32_rgba.shader, "rgbaFilter");
+		break;
+	case TF_VECTOR:
+		GR_SetShader(g_gpu_shader_vector.shader);
+		g_curPsxShader = &g_gpu_shader_vector;
+		bilinearFilterLoc = -1;
+		u_projectionLoc = g_gpu_shader_vector.projectionLoc;
+		meshNearLoc = g_gpu_shader_vector.meshNearLoc;
+		ditherLoc = -1;
+		u_projection3DLoc = g_gpu_shader_vector.projection3DLoc;
+		texLoc = g_gpu_shader_vector.texLoc;
+		lutLoc = -1;
+		u_texelSizeLoc = g_gpu_shader_vector.texelSizeLoc;
 		break;
 	}
 
@@ -2564,6 +2667,8 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		glUniform1f(meshNearLoc, g_meshNear), g_frameCost.uniforms++;
 	if (ditherLoc != -1)
 		glUniform1f(ditherLoc, g_dither ? 1.0f : 0.0f), g_frameCost.uniforms++;
+	if (texFormat == TF_32_BIT_RGBA && rgbaFilterLoc != -1)
+		glUniform1f(rgbaFilterLoc, (float)g_rgbaFilter), g_frameCost.uniforms++;
 #endif
 
 	if (g_lastBoundTexture == texture) {

@@ -144,7 +144,7 @@ typedef struct
 	u_char		u, v, bright, dither;
 	u_char		r, g, b, a;
 
-	char		tcx, tcy, _p0, _p1;	// _p1: 1 a mesh's vertex (homogeneous), 2 one whose texture is filtered, 3 averaged, 4 both; 5 a 2D primitive's, its texture sharp (PsyX_SetSharp2D)
+	char		tcx, tcy, _p0, _p1;	// _p1: 1 a mesh's vertex (homogeneous), 2 one whose texture is filtered, 3 averaged, 4 both; 5 a 2D primitive's, its texture sharp (PsyX_SetSharp2D); 6 and 7 a 2D picture's, blended or doubled (PsyX_SetPictureFilter)
 
 	u_char		fu0, fv0, fu1, fv1;	// a filtered mesh's polygon: the texture's rectangle it is filtered within; a sharp 2D primitive's: its first and last texels
 
@@ -185,6 +185,7 @@ typedef enum
 	TF_16_BIT,
 
 	TF_32_BIT_RGBA,		// custom texture
+	TF_VECTOR,			// the vector shapes' masks (PsyX_Vector.h): a share a texel, at the vertex's a_rect
 
 	TF_NONE = 0xFFFF	// no texture yet (the first split)
 } TexFormat;
