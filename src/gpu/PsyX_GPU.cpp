@@ -2094,12 +2094,18 @@ void DrawAllSplits()
 
 	FetchSampled(g_vertexBuffer, g_splits + 1, g_splitIndex);
 	// the far ground's averaged copies found since the last table made, from VRAM as it is now
+	double t = GR_CostNow();
 	GR_FarPrepare();
+	double now = GR_CostNow();
+	g_frameCost.farMs += now - t;
 
 	// next code ideally should be called before EndScene
-	const double t = GR_CostNow();
+	t = now;
 	GR_UpdateVertexBuffer(g_vertexBuffer, g_vertexIndex);
+	now = GR_CostNow();
+	g_frameCost.uploadMs += now - t;
 
+	t = now;
 	for (int i = 1; i <= g_splitIndex; i++)
 		DrawSplit(g_splits[i]);
 	GR_SetMeshDepth(0);

@@ -17,6 +17,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <intrin.h>
 
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 extern "C" {
@@ -3628,9 +3629,37 @@ extern "C" int PsyX_FrameTimes_Gpu(double* ms)
 #endif
 }
 
+#if defined(_WIN32) && (defined(_M_IX86) || defined(_M_X64))
+// The processor's time-stamp counter's ticks a second, which QueryThreadCycleTime counts the thread's time
+// in: measured once against the performance counter, over 2 ms
+static double ThreadCycleRate(void)
+{
+	static double rate;
+	if (rate)
+		return rate;
+	LARGE_INTEGER frequency, start, now;
+	QueryPerformanceFrequency(&frequency);
+	QueryPerformanceCounter(&start);
+	const unsigned long long tscStart = __rdtsc();
+	do
+		QueryPerformanceCounter(&now);
+	while ((now.QuadPart - start.QuadPart) * 500 < frequency.QuadPart);
+	const unsigned long long tsc = __rdtsc();
+	rate = (double)(tsc - tscStart) * (double)frequency.QuadPart / (double)(now.QuadPart - start.QuadPart);
+	return rate;
+}
+#endif
+
 extern "C" double PsyX_ThreadSeconds(void)
 {
 #if defined(_WIN32)
+#if defined(_M_IX86) || defined(_M_X64)
+	// the thread's cycles, counted at the time-stamp counter's rate; GetThreadTimes counts in the system
+	// clock's 15.6 ms, which a frame's few milliseconds read as 0 or 15.6
+	ULONG64 cycles;
+	if (QueryThreadCycleTime(GetCurrentThread(), &cycles))
+		return (double)cycles / ThreadCycleRate();
+#endif
 	FILETIME created, exited, kernel, user;
 	if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user))
 		return 0;

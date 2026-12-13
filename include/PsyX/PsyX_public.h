@@ -292,7 +292,8 @@ extern int PsyX_FrameTimes_Enable(int on);
 extern int PsyX_FrameTimes_Gpu(double* ms);
 
 /* The CPU time the calling thread has had since it started, in seconds (0 where the system does not
-   say) */
+   say): to a microsecond or so (Windows: the thread's cycles, QueryThreadCycleTime, at the processor's
+   time-stamp counter's rate; GetThreadTimes counts in the 15.6 ms of the system's clock) */
 extern double PsyX_ThreadSeconds(void);
 
 /* What a scene cost the CPU and the GL, counted from its start (PsyX_BeginScene) to the end of its swap
@@ -313,7 +314,9 @@ typedef struct
 	unsigned int farCopies;		/* the far ground's averaged copies made (PsyX_Mesh_FarCounts): a texture
 								   newly drawn, or its texels or palette written */
 	double parseMs;				/* the CPU's milliseconds: the lists turned into vertices and draws, */
-	double drawMs;				/* the vertices uploaded and the draws given the GL, */
+	double farMs;				/* the far ground's averaged copies made and uploaded, */
+	double uploadMs;			/* the vertices uploaded, */
+	double drawMs;				/* the draws given the GL, */
 	double vramMs;				/* VRAM's texture uploaded, */
 	double readbackMs;			/* pictures read back, */
 	double swapMs;				/* the frame shown: the screen put in the window, and the swap */
