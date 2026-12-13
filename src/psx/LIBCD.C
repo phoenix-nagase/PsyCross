@@ -134,6 +134,7 @@ int g_UseCDImage = 0;
 // and 96 of subchannel, whether the image has them or not. Each track starts on a
 // whole number of CHD_CD_TRACK_PADDING frames.
 chd_file* g_cdChd = NULL;
+static FILE* g_cdChdFile = NULL;	// the CHD image's file, where the host's opener opened it (libchdr leaves it open)
 u_char* g_cdChdHunk = NULL;					// the hunk read last
 int g_cdChdHunkNum = -1;
 int g_cdChdFramesPerHunk = 0;
@@ -316,6 +317,9 @@ static void CloseImage()
 #ifdef USE_CHD
 	if (g_cdChd)
 		chd_close(g_cdChd);
+	if (g_cdChdFile)
+		fclose(g_cdChdFile);
+	g_cdChdFile = NULL;
 
 	free(g_cdChdHunk);
 	g_cdChd = NULL;
@@ -330,6 +334,18 @@ static void CloseImage()
 	g_cdSectorSize = 0;
 
 	CD_UNLOCK_IMAGE();
+}
+
+static void* (*g_cdOpener)(const char* name);
+
+void PsyX_CDFS_SetOpener(void* (*opener)(const char* name))
+{
+	g_cdOpener = opener;
+}
+
+static FILE* CD_OpenFile(const char* name)
+{
+	return g_cdOpener ? (FILE*)g_cdOpener(name) : fopen(name, "rb");
 }
 
 void PsyX_CDFS_Init(const char* imageFileName, int track /*= 0*/, int sectorSize /*= 0*/)
@@ -652,8 +668,20 @@ static int OpenChdImage()
 	int frame = 0;
 	int i;
 
-	if (chd_open(g_cdImageBinaryFileName, CHD_OPEN_READ, NULL, &g_cdChd) != CHDERR_NONE)
+	chd_error opened;
+	if (g_cdOpener)
 	{
+		g_cdChdFile = CD_OpenFile(g_cdImageBinaryFileName);
+		opened = g_cdChdFile ? chd_open_file(g_cdChdFile, CHD_OPEN_READ, NULL, &g_cdChd) : CHDERR_FILE_NOT_FOUND;
+	}
+	else
+		opened = chd_open(g_cdImageBinaryFileName, CHD_OPEN_READ, NULL, &g_cdChd);
+
+	if (opened != CHDERR_NONE)
+	{
+		if (g_cdChdFile)
+			fclose(g_cdChdFile);
+		g_cdChdFile = NULL;
 		g_cdChd = NULL;
 		eprinterr("CD image '%s' not found or not a CHD image.\n", g_cdImageBinaryFileName);
 		return 0;
@@ -752,7 +780,7 @@ int OpenBinaryImageFile()
 	if (!g_imageFile.basePtr)
 	{
 		// open Binary
-		g_imageFile.fp = fopen(g_cdImageBinaryFileName, "rb");
+		g_imageFile.fp = CD_OpenFile(g_cdImageBinaryFileName);
 
 		if (!g_imageFile.fp)
 		{
@@ -834,7 +862,7 @@ static int ReadCueSheet(const char* cueFileName)
 	const char* str;
 	int found = 0;
 
-	FILE* cueFp = fopen(cueFileName, "rb");
+	FILE* cueFp = CD_OpenFile(cueFileName);
 
 	if (cueFp == NULL)
 	{

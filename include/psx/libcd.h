@@ -200,6 +200,10 @@ extern "C" {
 extern void PsyX_CDFS_Init(const char* imageFileName, int track /*= 0*/, int sectorSize /*= 0*/);
 
 /* Initializes CD filesystem using ISO 9660 compliant stream */
+// How the image's files are opened, by name: fopen(name, "rb"), unless the host gives its own opener,
+// which returns a FILE* for reading (NULL for fopen again). Android's names files the player chose through
+// the system's document picker, opened as file descriptors, which have no path the process may open
+extern void PsyX_CDFS_SetOpener(void* (*opener)(const char* name));
 extern void PsyX_CDFS_Init_Mem(const u_int* data, int size, int track /*= 0*/, int sectorSize /*= 0*/);
 
 /* Reads `count` data sectors of the image from sector `lba` into `buf`, 2048
