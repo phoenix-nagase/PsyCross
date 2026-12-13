@@ -261,28 +261,15 @@ static inline float Snap(float p, int pen)
 	return (pen & 1) ? floorf(p) + 0.5f : floorf(p + 0.5f);
 }
 
-bool Vector_Mask(int shape, float sx, float sy, VectorMask* mask)
+// A shape's mask at sx and sy: its size and where its first pixel lies from the corner of the
+// primitive's rectangle (the left, top, w and h of m); the pen in whole pixels
+static int MaskBounds(const VectorShape& s, float sx, float sy, VectorMask* m)
 {
-	if (shape <= 0 || shape > (int)g_shapes.size() || !(sx > 0.0f) || !(sy > 0.0f))
-		return false;
-	Vector_Texture();
-
-	const unsigned long long key = (unsigned long long)shape << 40 |
-		(unsigned long long)((unsigned int)lroundf(sx * 256.0f) & 0xFFFFF) << 20 | (unsigned long long)((unsigned int)lroundf(sy * 256.0f) & 0xFFFFF);
-	std::unordered_map<unsigned long long, VectorMask>::const_iterator it = g_masks.find(key);
-	if (it != g_masks.end())
-	{
-		*mask = it->second;
-		return true;
-	}
-
-	const VectorShape& s = g_shapes[shape - 1];
 	int pen = (int)floorf(s.pen * sx + 0.5f);
 	if (pen < 1)
 		pen = 1;
 	const float half = pen * 0.5f;
 
-	VectorMask m;
 	// the lines' pen and the boxes' sides, and a pixel about them
 	float l = 1e30f, t = 1e30f, rr = -1e30f, bb = -1e30f;
 	if (s.x0 <= s.x1)
@@ -299,10 +286,139 @@ bool Vector_Mask(int shape, float sx, float sy, VectorMask* mask)
 		t = fminf(t, floorf(s.by0 * sy + 0.5f));
 		bb = fmaxf(bb, floorf(s.by1 * sy + 0.5f));
 	}
-	m.left = (int)floorf(l) - 1;
-	m.top = (int)floorf(t) - 1;
-	m.w = (int)ceilf(rr) + 1 - m.left;
-	m.h = (int)ceilf(bb) + 1 - m.top;
+	m->left = (int)floorf(l) - 1;
+	m->top = (int)floorf(t) - 1;
+	m->w = (int)ceilf(rr) + 1 - m->left;
+	m->h = (int)ceilf(bb) + 1 - m->top;
+	return pen;
+}
+
+// The shape's strokes rasterised into out, a byte a pixel (m->w by m->h, cleared first), and where its
+// ink is (m->ink)
+static void MaskDraw(const VectorShape& s, float sx, float sy, int pen, VectorMask* mp, unsigned char* out)
+{
+	VectorMask& m = *mp;
+	const float half = pen * 0.5f;
+
+	memset(out, 0, (size_t)m.w * m.h);
+	// the boxes and the lines, each over the pixels it reaches, the greatest share kept; then the cuts,
+	// each leaving what its pen does not cover
+	for (int pass = 0; pass < 2; pass++)
+	{
+		for (int k = 0; k < s.count; k++)
+		{
+			const PsyX_VectorStroke& st = g_strokes[s.first + k];
+			if ((st.kind == PSYX_VECTOR_CUT) != (pass == 1))
+				continue;
+			if (st.kind == PSYX_VECTOR_BOX)
+			{
+				int i0 = (int)floorf(fminf(st.x0, st.x1) * sx + 0.5f) - m.left, i1 = (int)floorf(fmaxf(st.x0, st.x1) * sx + 0.5f) - m.left;
+				int j0 = (int)floorf(fminf(st.y0, st.y1) * sy + 0.5f) - m.top, j1 = (int)floorf(fmaxf(st.y0, st.y1) * sy + 0.5f) - m.top;
+				if (i0 < 0) i0 = 0;
+				if (j0 < 0) j0 = 0;
+				if (i1 > m.w) i1 = m.w;
+				if (j1 > m.h) j1 = m.h;
+				for (int j = j0; j < j1; j++)
+				{
+					unsigned char* row = out + (size_t)j * m.w;
+					for (int i = i0; i < i1; i++)
+						row[i] = 255;
+				}
+				continue;
+			}
+			const float ax = Snap(st.x0 * sx, pen) - m.left, ay = Snap(st.y0 * sy, pen) - m.top;
+			const float bx = Snap(st.x1 * sx, pen) - m.left, by = Snap(st.y1 * sy, pen) - m.top;
+			const float dx = bx - ax, dy = by - ay;
+			const float len2 = dx * dx + dy * dy;
+			int i0 = (int)floorf(fminf(ax, bx) - half - 1.0f), i1 = (int)ceilf(fmaxf(ax, bx) + half + 1.0f);
+			int j0 = (int)floorf(fminf(ay, by) - half - 1.0f), j1 = (int)ceilf(fmaxf(ay, by) + half + 1.0f);
+			if (i0 < 0) i0 = 0;
+			if (j0 < 0) j0 = 0;
+			if (i1 > m.w) i1 = m.w;
+			if (j1 > m.h) j1 = m.h;
+			for (int j = j0; j < j1; j++)
+			{
+				unsigned char* row = out + (size_t)j * m.w;
+				const float py = j + 0.5f;
+				for (int i = i0; i < i1; i++)
+				{
+					const float px = i + 0.5f;
+					float t = len2 > 0.0f ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0.0f;
+					t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+					const float ex = px - (ax + dx * t), ey = py - (ay + dy * t);
+					float share = half - sqrtf(ex * ex + ey * ey) + 0.5f;
+					if (share <= 0.0f)
+						continue;
+					if (share > 1.0f)
+						share = 1.0f;
+					unsigned char c = (unsigned char)lroundf(share * 255.0f);
+					if (pass == 1)
+					{
+						c = (unsigned char)((row[i] * (255 - c) + 127) / 255);
+						if (c < row[i])
+							row[i] = c;
+					}
+					else if (c > row[i])
+						row[i] = c;
+				}
+			}
+		}
+	}
+
+	// where its ink is
+	m.ink[0] = m.ink[1] = 1 << 30;
+	m.ink[2] = m.ink[3] = -(1 << 30);
+	for (int j = 0; j < m.h; j++)
+	{
+		const unsigned char* row = out + (size_t)j * m.w;
+		for (int i = 0; i < m.w; i++)
+		{
+			if (!row[i])
+				continue;
+			if (m.left + i < m.ink[0]) m.ink[0] = m.left + i;
+			if (m.top + j < m.ink[1]) m.ink[1] = m.top + j;
+			if (m.left + i + 1 > m.ink[2]) m.ink[2] = m.left + i + 1;
+			if (m.top + j + 1 > m.ink[3]) m.ink[3] = m.top + j + 1;
+		}
+	}
+}
+
+extern "C" int PsyX_Vector_Raster(int shape, float sx, float sy, unsigned char* out, int size, int* left, int* top,
+	int* w, int* h)
+{
+	if (shape <= 0 || shape > (int)g_shapes.size() || !(sx > 0.0f) || !(sy > 0.0f))
+		return 0;
+	const VectorShape& s = g_shapes[shape - 1];
+	VectorMask m;
+	const int pen = MaskBounds(s, sx, sy, &m);
+	if (left) *left = m.left;
+	if (top) *top = m.top;
+	if (w) *w = m.w;
+	if (h) *h = m.h;
+	if (!out || size < m.w * m.h)
+		return 0;
+	MaskDraw(s, sx, sy, pen, &m, out);
+	return 1;
+}
+
+bool Vector_Mask(int shape, float sx, float sy, VectorMask* mask)
+{
+	if (shape <= 0 || shape > (int)g_shapes.size() || !(sx > 0.0f) || !(sy > 0.0f))
+		return false;
+	Vector_Texture();
+
+	const unsigned long long key = (unsigned long long)shape << 40 |
+		(unsigned long long)((unsigned int)lroundf(sx * 256.0f) & 0xFFFFF) << 20 | (unsigned long long)((unsigned int)lroundf(sy * 256.0f) & 0xFFFFF);
+	std::unordered_map<unsigned long long, VectorMask>::const_iterator it = g_masks.find(key);
+	if (it != g_masks.end())
+	{
+		*mask = it->second;
+		return true;
+	}
+
+	const VectorShape& s = g_shapes[shape - 1];
+	VectorMask m;
+	const int pen = MaskBounds(s, sx, sy, &m);
 	if (m.w > VECTOR_ATLAS_SIZE || m.h > VECTOR_ATLAS_SIZE)
 		return false;
 
@@ -327,85 +443,16 @@ bool Vector_Mask(int shape, float sx, float sy, VectorMask* mask)
 	if (m.h > g_shelfH)
 		g_shelfH = m.h;
 
-	// the boxes and the lines, each over the pixels it reaches, the greatest share kept; then the cuts,
-	// each leaving what its pen does not cover
-	for (int pass = 0; pass < 2; pass++)
-	{
-		for (int k = 0; k < s.count; k++)
-		{
-			const PsyX_VectorStroke& st = g_strokes[s.first + k];
-			if ((st.kind == PSYX_VECTOR_CUT) != (pass == 1))
-				continue;
-			if (st.kind == PSYX_VECTOR_BOX)
-			{
-				int i0 = (int)floorf(fminf(st.x0, st.x1) * sx + 0.5f) - m.left, i1 = (int)floorf(fmaxf(st.x0, st.x1) * sx + 0.5f) - m.left;
-				int j0 = (int)floorf(fminf(st.y0, st.y1) * sy + 0.5f) - m.top, j1 = (int)floorf(fmaxf(st.y0, st.y1) * sy + 0.5f) - m.top;
-				if (i0 < 0) i0 = 0;
-				if (j0 < 0) j0 = 0;
-				if (i1 > m.w) i1 = m.w;
-				if (j1 > m.h) j1 = m.h;
-				for (int j = j0; j < j1; j++)
-				{
-					unsigned char* row = g_atlas + ((size_t)(m.y + j) * VECTOR_ATLAS_SIZE + m.x) * 4;
-					for (int i = i0; i < i1; i++)
-						row[i * 4] = row[i * 4 + 1] = row[i * 4 + 2] = row[i * 4 + 3] = 255;
-				}
-				continue;
-			}
-			const float ax = Snap(st.x0 * sx, pen) - m.left, ay = Snap(st.y0 * sy, pen) - m.top;
-			const float bx = Snap(st.x1 * sx, pen) - m.left, by = Snap(st.y1 * sy, pen) - m.top;
-			const float dx = bx - ax, dy = by - ay;
-			const float len2 = dx * dx + dy * dy;
-			int i0 = (int)floorf(fminf(ax, bx) - half - 1.0f), i1 = (int)ceilf(fmaxf(ax, bx) + half + 1.0f);
-			int j0 = (int)floorf(fminf(ay, by) - half - 1.0f), j1 = (int)ceilf(fmaxf(ay, by) + half + 1.0f);
-			if (i0 < 0) i0 = 0;
-			if (j0 < 0) j0 = 0;
-			if (i1 > m.w) i1 = m.w;
-			if (j1 > m.h) j1 = m.h;
-			for (int j = j0; j < j1; j++)
-			{
-				unsigned char* row = g_atlas + ((size_t)(m.y + j) * VECTOR_ATLAS_SIZE + m.x) * 4;
-				const float py = j + 0.5f;
-				for (int i = i0; i < i1; i++)
-				{
-					const float px = i + 0.5f;
-					float t = len2 > 0.0f ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0.0f;
-					t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
-					const float ex = px - (ax + dx * t), ey = py - (ay + dy * t);
-					float share = half - sqrtf(ex * ex + ey * ey) + 0.5f;
-					if (share <= 0.0f)
-						continue;
-					if (share > 1.0f)
-						share = 1.0f;
-					unsigned char c = (unsigned char)lroundf(share * 255.0f);
-					if (pass == 1)
-					{
-						c = (unsigned char)((row[i * 4] * (255 - c) + 127) / 255);
-						if (c < row[i * 4])
-							row[i * 4] = row[i * 4 + 1] = row[i * 4 + 2] = row[i * 4 + 3] = c;
-					}
-					else if (c > row[i * 4])
-						row[i * 4] = row[i * 4 + 1] = row[i * 4 + 2] = row[i * 4 + 3] = c;
-				}
-			}
-		}
-	}
-
-	// where its ink is
-	m.ink[0] = m.ink[1] = 1 << 30;
-	m.ink[2] = m.ink[3] = -(1 << 30);
+	// drawn a byte a pixel, then the four of each of the atlas's
+	static std::vector<unsigned char> drawn;
+	drawn.resize((size_t)m.w * m.h);
+	MaskDraw(s, sx, sy, pen, &m, drawn.data());
 	for (int j = 0; j < m.h; j++)
 	{
-		const unsigned char* row = g_atlas + ((size_t)(m.y + j) * VECTOR_ATLAS_SIZE + m.x) * 4;
+		unsigned char* row = g_atlas + ((size_t)(m.y + j) * VECTOR_ATLAS_SIZE + m.x) * 4;
+		const unsigned char* from = drawn.data() + (size_t)j * m.w;
 		for (int i = 0; i < m.w; i++)
-		{
-			if (!row[i * 4])
-				continue;
-			if (m.left + i < m.ink[0]) m.ink[0] = m.left + i;
-			if (m.top + j < m.ink[1]) m.ink[1] = m.top + j;
-			if (m.left + i + 1 > m.ink[2]) m.ink[2] = m.left + i + 1;
-			if (m.top + j + 1 > m.ink[3]) m.ink[3] = m.top + j + 1;
-		}
+			row[i * 4] = row[i * 4 + 1] = row[i * 4 + 2] = row[i * 4 + 3] = from[i];
 	}
 
 	if (m.y < g_dirty0)

@@ -408,7 +408,11 @@ extern unsigned int PsyX_RGBAFilterCount(void);
    PsyX_Vector_Mapped: the shape of those texels, or -1 without a map.
    PsyX_Vector_Placed: since the start, the furthest a shape was drawn from its primitive's corner
    (the way to the screen's nearest pixel), and the furthest a shape's ink reached past its
-   primitive's rectangle (a pen at the rectangle's edge), both in the console's pixels */
+   primitive's rectangle (a pen at the rectangle's edge), both in the console's pixels.
+   PsyX_Vector_Raster: the shape's mask as it is drawn at sx and sy of the screen's pixels to a unit
+   of the shape, a byte a pixel (the pen's share of it, 0 to 255), w by h from left, top of the
+   rectangle's corner (the pen reaches past it); 1 when out had room (size bytes), else 0 with the
+   size said. For a tool that shows the shapes beside the game's texels */
 #define PSYX_VECTOR_LINE	0	/* a line from x0, y0 to x1, y1, drawn with the shape's round pen */
 #define PSYX_VECTOR_BOX		1	/* the rectangle between x0, y0 and x1, y1, filled, its sides at whole pixels */
 #define PSYX_VECTOR_CUT		2	/* a line as PSYX_VECTOR_LINE's, taken out of the shape's boxes and lines */
@@ -427,6 +431,8 @@ extern void PsyX_Vector_Counts(unsigned int* drawn, unsigned int* missed);
 extern int PsyX_Vector_Missed(int i, int* page, int* u, int* v, int* w, int* h, unsigned int* count);
 extern int PsyX_Vector_Mapped(int page, int u, int v, int w, int h);
 extern void PsyX_Vector_Placed(float* off, float* past);
+extern int PsyX_Vector_Raster(int shape, float sx, float sy, unsigned char* out, int size, int* left, int* top,
+	int* w, int* h);
 
 /* The drawing environments' fills of their clip area with the background colour drawn since the start
    (SetDrawEnv with isbg: the TILE after the mask setting in a DR_ENV, as the console's libgpu builds it;
