@@ -590,6 +590,7 @@ PSXGPU_Shader g_gpu_shader_4;
 PSXGPU_Shader g_gpu_shader_8;
 PSXGPU_Shader g_gpu_shader_16;
 PSXGPU_Shader g_gpu_shader_32_rgba;
+PSXGPU_Shader g_gpu_shader_vector;
 
 #if USE_OPENGL
 
@@ -1021,6 +1022,23 @@ const char* gpu_shader_32_rgba =
 	GPU_MESH_DEPTH\
 	"	}\n";
 
+// A vector shape's mask (PsyX_Vector.h): the texel at the vertex's a_rect (its place across in x and
+// 256 times z, down in y and w) is the pixel's share of the shape, drawn in the vertex's colour as a
+// sharp 2D texel is: by its share where it is not see-through or averaged (half of it), times its
+// share where it is added or subtracted
+const char* gpu_shader_vector =
+	"	uniform sampler2D s_texture;\n"\
+	"	uniform vec2 texelSize;\n"\
+	"	uniform float blendKind;\n"\
+	"	void main() {\n"\
+	"		vec2 tc = (v_rect.xy + v_rect.zw * 256.0) * texelSize;\n"\
+	"		float share = texture2D(s_texture, tc).r;\n"\
+	"		if (share <= 0.0) { discard; }\n"\
+	"		if (blendKind > 2.5) fragColor = vec4(v_color.rgb * share, share);\n"\
+	"		else if (blendKind > 1.5) fragColor = vec4(v_color.rgb, 0.5 * share);\n"\
+	"		else fragColor = vec4(v_color.rgb, share);\n"\
+	"	}\n";
+
 #if USE_PGXP
 #	define GTE_PERSPECTIVE_CORRECTION \
 		"	mat4 ofsMat = mat4(\n"\
@@ -1340,6 +1358,14 @@ void PsyX_UpdateRGBATexture(unsigned int texture, int width, int height, const u
 {
 	glBindTexture(GL_TEXTURE_2D, texture);
 	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
+}
+
+// Rows of an RGBA texture written: `rows` of them from y, each `width` texels
+void GR_UpdateRGBATextureRows(TextureID texture, int width, int y, int rows, const unsigned char* rgba)
+{
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, width, rows, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
 }
 
@@ -2197,6 +2223,7 @@ void GR_InitialisePSXShaders()
 	GR_CompilePSXShader(&g_gpu_shader_8, gpu_shader_8);
 	GR_CompilePSXShader(&g_gpu_shader_16, gpu_shader_16);
 	GR_CompilePSXShader(&g_gpu_shader_32_rgba, gpu_shader_32_rgba);
+	GR_CompilePSXShader(&g_gpu_shader_vector, gpu_shader_vector);
 }
 
 void GR_InitRG8LUT()
@@ -2535,6 +2562,18 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		texLoc = g_gpu_shader_32_rgba.texLoc;
 		lutLoc = -1;
 		u_texelSizeLoc = g_gpu_shader_32_rgba.texelSizeLoc;
+		break;
+	case TF_VECTOR:
+		GR_SetShader(g_gpu_shader_vector.shader);
+		g_curPsxShader = &g_gpu_shader_vector;
+		bilinearFilterLoc = -1;
+		u_projectionLoc = g_gpu_shader_vector.projectionLoc;
+		meshNearLoc = g_gpu_shader_vector.meshNearLoc;
+		ditherLoc = -1;
+		u_projection3DLoc = g_gpu_shader_vector.projection3DLoc;
+		texLoc = g_gpu_shader_vector.texLoc;
+		lutLoc = -1;
+		u_texelSizeLoc = g_gpu_shader_vector.texelSizeLoc;
 		break;
 	}
 

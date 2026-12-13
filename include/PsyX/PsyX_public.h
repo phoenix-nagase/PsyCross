@@ -360,6 +360,46 @@ extern void PsyX_SetSharp2D(int on);
 extern int PsyX_Sharp2DAvailable(void);
 extern unsigned int PsyX_Sharp2DCount(void);
 
+/* Vector shapes for 2D primitives: parts of a game's textures (a font's letters, a HUD's words and
+   marks) drawn as line strokes of the game's own, at the window's resolution, so that they are sharp
+   at any size, where the texture's texels are squares of the scale.
+   PsyX_Vector_Shape gives a shape: count strokes, in the units of the texels the shape stands for,
+   from the corner of their rectangle, drawn with a round pen that many units wide (a stroke is a
+   line, a filled box, or a line cut out of the others: letters dark on a filled label); it returns
+   the shape's number (from 1; 0 for none). PsyX_Vector_Map gives the texels a shape stands for: w by h
+   at u, v of the texture page (its number, 0 to 31, as a tpage's low five bits), and ink, the entry
+   of the primitive's palette whose colour the shape is drawn in (times the primitive's own colour,
+   as its texels are; see-through as that entry is). A shape of 0 leaves those texels the game's,
+   not counted as missed. PsyX_Vector_Clear forgets all shapes and maps (a game's next screen has
+   other textures on the page).
+   With PsyX_SetVector2D on (off by default), a textured rectangle (SPRT, SPRT_8, SPRT_16) drawn on
+   screen whose texels are exactly a map's, or an upright textured quad (POLY_FT4) of them at any
+   size, is drawn as the shape, where the primitive is (moved, anchored and nudged as it is), to the
+   nearest whole pixel of the screen, the shape as much larger as the quad is than its texels. The
+   pen is a whole number of the screen's pixels wide and its upright and level strokes cover whole
+   pixels; slanted edges are smooth by the pixel's share.
+   PsyX_Vector_Counts: since the start, the primitives drawn as shapes, and those of a page with
+   maps that had none (missed), which PsyX_Vector_Missed lists while on, up to 1024 different ones
+   since the last clear: the i-th's texels and how many times (0 past the last).
+   PsyX_Vector_Mapped: the shape of those texels, or -1 without a map */
+#define PSYX_VECTOR_LINE	0	/* a line from x0, y0 to x1, y1, drawn with the shape's round pen */
+#define PSYX_VECTOR_BOX		1	/* the rectangle between x0, y0 and x1, y1, filled, its sides at whole pixels */
+#define PSYX_VECTOR_CUT		2	/* a line as PSYX_VECTOR_LINE's, taken out of the shape's boxes and lines */
+
+typedef struct
+{
+	float x0, y0, x1, y1;
+	int kind;	/* PSYX_VECTOR_* */
+} PsyX_VectorStroke;
+
+extern void PsyX_SetVector2D(int on);
+extern void PsyX_Vector_Clear(void);
+extern int PsyX_Vector_Shape(const PsyX_VectorStroke* strokes, int count, float pen);
+extern void PsyX_Vector_Map(int page, int u, int v, int w, int h, int shape, int ink);
+extern void PsyX_Vector_Counts(unsigned int* drawn, unsigned int* missed);
+extern int PsyX_Vector_Missed(int i, int* page, int* u, int* v, int* w, int* h, unsigned int* count);
+extern int PsyX_Vector_Mapped(int page, int u, int v, int w, int h);
+
 /* The drawing environments' fills of their clip area with the background colour drawn since the start
    (SetDrawEnv with isbg: the TILE after the mask setting in a DR_ENV, as the console's libgpu builds it;
    with a wide view, as wide as it, as any shape drawn to the display's edges) */
