@@ -360,6 +360,30 @@ extern void PsyX_SetSharp2D(int on);
 extern int PsyX_Sharp2DAvailable(void);
 extern unsigned int PsyX_Sharp2DCount(void);
 
+/* 2D pictures filtered: the 2D primitives PsyX_SetSharp2D is for (textured rectangles and upright
+   textured quads, drawn on screen from VRAM, no smaller than their texture) whose texels are 16 or
+   more both across and down (a picture; a font's cell is narrower), with a pixel-art filter in the
+   place of the nearest texel or the sharp one: PSYX_PICTURE_SMOOTH, the four texels about each
+   pixel blended, each looked up in its palette first, a texel the console does not draw left out;
+   PSYX_PICTURE_SCALE2X, each texel as four quarters by the Scale2x rule (a quarter takes its two
+   neighbours' colour where they are the same and the opposite two differ: the steps of a diagonal
+   edge filled), the colours compared after the palette. No texel is taken from outside the
+   primitive's own. 0 (the default): none. PsyX_PictureFilterCount: the primitives drawn so since
+   the start */
+#define PSYX_PICTURE_SMOOTH		1
+#define PSYX_PICTURE_SCALE2X	2
+extern void PsyX_SetPictureFilter(int mode);
+extern unsigned int PsyX_PictureFilterCount(void);
+
+/* Custom textures (DR_PSYX_TEX: a movie's frames in true colour) filtered: 0 the nearest texel (the
+   default); 1 bilinear, the four texels about each pixel blended; 2 bicubic (Catmull-Rom), the
+   sixteen about it, crisper than the blend. Filtered, a texel lies from its number to the next (the
+   nearest takes it about its number), and none is taken from outside the texture: a picture cut in
+   two textures keeps a margin of two texels of its own about each part. PsyX_RGBAFilterCount: the
+   quads drawn filtered since the start */
+extern void PsyX_SetRGBAFilter(int mode);
+extern unsigned int PsyX_RGBAFilterCount(void);
+
 /* Vector shapes for 2D primitives: parts of a game's textures (a font's letters, a HUD's words and
    marks) drawn as line strokes of the game's own, at the window's resolution, so that they are sharp
    at any size, where the texture's texels are squares of the scale.

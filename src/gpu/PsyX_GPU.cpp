@@ -1958,6 +1958,35 @@ extern "C" unsigned int PsyX_Sharp2DCount(void)
 	return g_sharp2DDrawn;
 }
 
+// 2D pictures filtered (PsyX_SetPictureFilter): the vertices' code for a 2D primitive of w by h texels
+// (6 blended, 7 doubled), or 0: not a picture, or no filter
+static int g_pictureFilter = 0;
+static unsigned int g_picturesDrawn = 0;
+extern int g_rgbaFilter;	// PsyX_render.cpp
+static unsigned int g_rgbaFiltered = 0;
+
+extern "C" void PsyX_SetPictureFilter(int mode)
+{
+	g_pictureFilter = mode == PSYX_PICTURE_SMOOTH || mode == PSYX_PICTURE_SCALE2X ? mode : 0;
+}
+
+extern "C" unsigned int PsyX_PictureFilterCount(void)
+{
+	return g_picturesDrawn;
+}
+
+extern "C" unsigned int PsyX_RGBAFilterCount(void)
+{
+	return g_rgbaFiltered;
+}
+
+static int PictureCode(int w, int h)
+{
+	if (!g_pictureFilter || w < 16 || h < 16 || !GR_Sharp2DAvailable() || overrideTexture != 0 || !ActiveAreaOnScreen())
+		return 0;
+	return g_pictureFilter == PSYX_PICTURE_SMOOTH ? 6 : 7;
+}
+
 static bool SharpActive()
 {
 	return g_sharp2D && GR_Sharp2DAvailable() && overrideTexture == 0 && ActiveAreaOnScreen();
@@ -1967,7 +1996,7 @@ static bool SharpActive()
 static bool SharpQuad(const VERTTYPE* p0, const VERTTYPE* p1, const VERTTYPE* p2, const VERTTYPE* p3,
 	const unsigned char* uv0, const unsigned char* uv1, const unsigned char* uv2, const unsigned char* uv3)
 {
-	if (!SharpActive())
+	if (!SharpActive() && !PictureCode(256, 256))
 		return false;
 	// the screen's: 0 and 1 a row, or 0 and 1 a column
 	const bool rows = p0[1] == p1[1] && p2[1] == p3[1] && p0[0] == p2[0] && p1[0] == p3[0];
@@ -1981,12 +2010,15 @@ static bool SharpQuad(const VERTTYPE* p0, const VERTTYPE* p1, const VERTTYPE* p2
 
 // Marks the four vertices of a primitive made (before TriangulateQuad) as a sharp 2D one's, its texels
 // u0 to u1 and v0 to v1, the last included
-static void MarkSharp(GrVertex* vertex, int u0, int v0, int u1, int v1)
+static void MarkSharp(GrVertex* vertex, int u0, int v0, int u1, int v1, int code = 5)
 {
-	g_sharp2DDrawn++;
+	if (code == 5)
+		g_sharp2DDrawn++;
+	else
+		g_picturesDrawn++;
 	for (int i = 0; i < 4; i++)
 	{
-		vertex[i]._p1 = 5;
+		vertex[i]._p1 = (char)code;
 		vertex[i].fu0 = (unsigned char)u0;
 		vertex[i].fv0 = (unsigned char)v0;
 		vertex[i].fu1 = (unsigned char)u1;
@@ -1997,7 +2029,7 @@ static void MarkSharp(GrVertex* vertex, int u0, int v0, int u1, int v1)
 // A quad's, by its corners' places in the texture: less the last column and row (corners at 0 and 16
 // draw the texels 0 to 15; what is beside them in VRAM begins at 16). Not one with a corner the GTE
 // projected: a polygon of the 3D scene that happens to be upright
-static void MarkSharpQuad(GrVertex* vertex)
+static void MarkSharpQuad(GrVertex* vertex, bool picture = false)
 {
 	int u0 = 255, v0 = 255, u1 = 0, v1 = 0;
 	for (int i = 0; i < 4; i++)
@@ -2011,7 +2043,11 @@ static void MarkSharpQuad(GrVertex* vertex)
 	}
 	if (u1 > u0) u1--;
 	if (v1 > v0) v1--;
-	MarkSharp(vertex, u0, v0, u1, v1);
+	// a picture (PsyX_SetPictureFilter) by its texels' size
+	const int code = picture ? PictureCode(u1 - u0 + 1, v1 - v0 + 1) : 0;
+	if (!code && !SharpActive())
+		return;
+	MarkSharp(vertex, u0, v0, u1, v1, code ? code : 5);
 }
 
 extern int g_dbg_polygonSelected;
@@ -2614,7 +2650,9 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 		MakeTexcoordQuad(firstVertex, &poly->u0, &poly->u1, &poly->u3, &poly->u2, poly->tpage, poly->clut, GET_TPAGE_DITHER(activeDrawEnv.tpage) || activeDrawEnv.dtd);
 		MakeColourQuad(firstVertex, shadeTexOn, &poly->r0, &poly->r0, &poly->r0, &poly->r0);
 		if (sharp)
-			MarkSharpQuad(firstVertex);
+			MarkSharpQuad(firstVertex, true);
+		if (overrideTexture != 0 && g_rgbaFilter)
+			g_rgbaFiltered++;
 
 		DepthEnd(firstVertex, 4, semiTrans, true, sharp && !semiTrans);
 		TriangulateQuad();
@@ -2855,6 +2893,8 @@ static bool VectorPrimitive(const VERTTYPE* p0, float qw, float qh, int page, in
 
 static void MakeSprite(VERTTYPE* p0, unsigned char* uv, short clut, int w, int h, bool shadeTexOn, unsigned char* rgb, ushort gteIndex, bool sharp)
 {
+	// a picture's filter in the place of the sharp texels
+	const int picture = sharp ? PictureCode(w, h) : 0;
 	for (int dy = 0; dy < h;)
 	{
 		unsigned char v = (unsigned char)(uv[1] + dy);
@@ -2876,8 +2916,8 @@ static void MakeSprite(VERTTYPE* p0, unsigned char* uv, short clut, int w, int h
 			MakeVertexRect(firstVertex, xy, pw, ph, gteIndex);
 			MakeTexcoordRect(firstVertex, piece, activeDrawEnv.tpage, clut, pw, ph);
 			MakeColourQuad(firstVertex, shadeTexOn, rgb, rgb, rgb, rgb);
-			if (sharp)
-				MarkSharp(firstVertex, u, v, u + pw - 1, v + ph - 1);
+			if (picture || (sharp && SharpActive()))
+				MarkSharp(firstVertex, u, v, u + pw - 1, v + ph - 1, picture ? picture : 5);
 
 			TriangulateQuad();
 
@@ -2929,7 +2969,7 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 		if (VectorPrimitive(&poly->x0, poly->w, poly->h, activeDrawEnv.tpage, poly->u0, poly->v0, poly->w, poly->h, poly->clut, &poly->r0, shadeTexOn, semiTrans))
 			return 4;
 
-		const bool sharp = SharpActive();
+		const bool sharp = SharpActive() || PictureCode(poly->w, poly->h) != 0;
 		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
 		g_splitCoverage = false;
@@ -3027,7 +3067,7 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 		if (VectorPrimitive(&poly->x0, 16, 16, activeDrawEnv.tpage, poly->u0, poly->v0, 16, 16, poly->clut, &poly->r0, shadeTexOn, semiTrans))
 			return 3;
 
-		const bool sharp = SharpActive();
+		const bool sharp = SharpActive() || PictureCode(16, 16) != 0;
 		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
 		g_splitCoverage = false;
