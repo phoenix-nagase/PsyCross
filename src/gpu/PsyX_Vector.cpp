@@ -18,6 +18,7 @@
 #include <string.h>
 #include <vector>
 #include <unordered_map>
+#include <iterator>
 
 extern void GR_UpdateRGBATextureRows(TextureID texture, int width, int y, int rows, const unsigned char* rgba);
 
