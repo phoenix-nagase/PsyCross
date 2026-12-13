@@ -6,7 +6,12 @@
 /*
  * Platform specific emulator setup
  */
-#if (defined(_WIN32) || defined(__APPLE__) || defined(__linux__)) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__) && !defined(__RPI__)
+#if defined(PSYX_GLES3) || defined(__ANDROID__)
+// OpenGL ES 3.0: Android's, and a desktop's or a browser's (WebGL 2) when PSYX_GLES3 asks for it, which
+// runs the renderer Android draws with where it can be tested (Mesa on Linux, a browser)
+#   define RENDERER_OGLES
+#   define OGLES_VERSION (3)
+#elif (defined(_WIN32) || defined(__APPLE__) || defined(__linux__)) && !defined(__EMSCRIPTEN__) && !defined(__RPI__)
 #   define RENDERER_OGL
 #   define USE_GLAD
 #elif defined(__RPI__)
@@ -15,9 +20,6 @@
 #elif defined(__EMSCRIPTEN__)
 #   define RENDERER_OGLES
 #   define OGLES_VERSION (2)
-#elif defined(__ANDROID__)
-#   define RENDERER_OGLES
-#   define OGLES_VERSION (3)
 #endif
 
 #if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
@@ -51,19 +53,19 @@
 #if defined(USE_GLAD)
 #   include "common/glad.h"
 #else
-#   ifdef __EMSCRIPTEN__
+#   if defined(__EMSCRIPTEN__) && OGLES_VERSION == 2
 #      include <GL/gl.h>
-#   else
-#      if OGLES_VERSION == 2
-#          include <GLES2/gl2.h>
-#          include <GLES2/gl2ext.h>
-#      elif OGLES_VERSION == 3
-#          include <GLES3/gl3.h>
-#      endif
+#   elif OGLES_VERSION == 2
+#      include <GLES2/gl2.h>
+#      include <GLES2/gl2ext.h>
+#   elif OGLES_VERSION == 3
+// The core of OpenGL ES 3.0 alone, whose functions every driver's library has: an extension's are
+// looked up while running (GR_InitialiseGLExt), and only its constants are named here
+#      undef GL_GLEXT_PROTOTYPES
+#      include <GLES3/gl3.h>
 #   endif
 #endif
 
-#   include <EGL/egl.h>
 
 #endif
 
@@ -104,6 +106,9 @@
 // (they were 32-bit floats: four times the memory and the texture cache's room for the same bytes, where the
 // averaged far textures look up to 64 texels a pixel)
 #if defined(RENDERER_OGL)
+#	define VRAM_FORMAT            GL_RG
+#	define VRAM_INTERNAL_FORMAT   GL_RG8
+#elif defined(RENDERER_OGLES) && OGLES_VERSION == 3
 #	define VRAM_FORMAT            GL_RG
 #	define VRAM_INTERNAL_FORMAT   GL_RG8
 #elif defined(RENDERER_OGLES)

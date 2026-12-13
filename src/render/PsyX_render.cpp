@@ -11,6 +11,7 @@
 
 #include <assert.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 
 #ifdef _WIN32
@@ -40,8 +41,10 @@ extern "C" {
 
 #else
 
-// OpenGL ES/Web GL has slowdowns and doesn't allow GL_LUMINANCE_ALPHA format as framebuffer, so it's disabled
-#define USE_PBO					(OGLES_VERSION == 3)
+// OpenGL ES/Web GL has slowdowns and doesn't allow GL_LUMINANCE_ALPHA format as framebuffer, so it's disabled.
+// OpenGL ES 3 blits; it reads a texture back through its framebuffer, at once (GR_SetOffscreenState), having
+// no glGetTexImage for the buffers' way
+#define USE_PBO					0
 #define USE_OFFSCREEN_BLIT		(OGLES_VERSION == 3)
 #define USE_FRAMEBUFFER_BLIT	(OGLES_VERSION == 3)
 
@@ -195,7 +198,7 @@ int PBO_Init(GrPBO* pbo, GLenum format, int w, int h, int num)
 #define GL_BGRA 0x80E1
 #endif
 
-#if USE_PBO
+#if USE_OPENGL
 	if (GL_RED == pbo->fmt || GL_GREEN == pbo->fmt || GL_BLUE == pbo->fmt) {
 		pbo->nbytes = pbo->width * pbo->height;
 	}
@@ -218,9 +221,10 @@ int PBO_Init(GrPBO* pbo, GLenum format, int w, int h, int num)
 		return -4;
 	}
 
-	pbo->pbos = (GLuint*)malloc(sizeof(GLuint) * num);
 	pbo->pixels = (u_char*)malloc(pbo->nbytes);
 
+#if USE_PBO
+	pbo->pbos = (GLuint*)malloc(sizeof(GLuint) * num);
 	glGenBuffers(num, pbo->pbos);
 	for (int i = 0; i < num; ++i)
 	{
@@ -229,6 +233,7 @@ int PBO_Init(GrPBO* pbo, GLenum format, int w, int h, int num)
 	}
 
 	glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+#endif
 #endif
 	return 0;
 }
@@ -338,6 +343,7 @@ int GR_InitialiseGLContext(char* windowName, int fullscreen)
 	int windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
 
 #if defined(__ANDROID__)
+	// the whole screen, at its own size (SDL's window on Android is the activity's surface)
 	windowFlags |= SDL_WINDOW_FULLSCREEN;
 #else
 	if (fullscreen)
@@ -351,6 +357,14 @@ int GR_InitialiseGLContext(char* windowName, int fullscreen)
 	if (PsyX_IsVirtualTime())
 		windowFlags = (windowFlags & ~(SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) | SDL_WINDOW_HIDDEN;
 
+#if defined(RENDERER_OGLES)
+	// asked for before the window is made: SDL chooses the window's EGL configuration for the context it
+	// will hold as it makes it (Android, X11's EGL), and one chosen for ES 2 takes no ES 3 context
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, OGLES_VERSION);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+#endif
+
 	g_window = SDL_CreateWindow(windowName, SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, g_windowWidth, g_windowHeight, windowFlags);
 
 	if (g_window == NULL)
@@ -358,29 +372,18 @@ int GR_InitialiseGLContext(char* windowName, int fullscreen)
 		eprinterr("Failed to initialise SDL window!\n");
 		return 0;
 	}
+
+#if defined(__ANDROID__)
+	// the window is the activity's surface, at the screen's size, whatever size was asked for
+	SDL_GetWindowSize(g_window, &g_windowWidth, &g_windowHeight);
+	eprintf("window: %dx%d\n", g_windowWidth, g_windowHeight);
+#endif
 	
 #if defined(RENDERER_OGLES)
 
-#if defined(__ANDROID__)
-	//Override to full screen.
-	SDL_DisplayMode displayMode;
-	if (SDL_GetCurrentDisplayMode(0, &displayMode) == 0)
-	{
-		screenWidth = displayMode.w;
-		windowWidth = displayMode.w;
-		screenHeight = displayMode.h;
-		windowHeight = displayMode.h;
-	}
-#endif
-
-	//SDL_GL_SetAttribute(SDL_GL_CONTEXT_EGL, 1);
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, OGLES_VERSION);
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-
 	if(!SDL_GL_CreateContext(g_window))
 	{
-		eprinterr("Failed to initialise - OpenGL ES %d.x is not supported.\n", OGLES_VERSION);
+		eprinterr("Failed to initialise - OpenGL ES %d.x is not supported: %s\n", OGLES_VERSION, SDL_GetError());
 		return 0;
 	}
 
@@ -494,7 +497,8 @@ void GR_Shutdown()
 
 void GR_UpdateSwapIntervalState(int swapInterval)
 {
-#if defined(RENDERER_OGL)
+	// not the web's, whose swap interval is its main loop's timing, which the game does not have
+#if defined(RENDERER_OGL) || (defined(RENDERER_OGLES) && !defined(__EMSCRIPTEN__))
 	SDL_GL_SetSwapInterval(swapInterval);
 #endif
 }
@@ -688,7 +692,7 @@ GLint u_texelSizeLoc;
 // averagedTextureSample's are. Filtered or not (v_filter), the copies are blended: the nearest texel of a
 // copy, a mean of the texels under it, would step from one to the next as the ground moves (the shimmer
 // averaging is for)
-#if defined(RENDERER_OGL)
+#if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
 #	define FAR_AVAILABLE 1
 #	define GPU_FAR_SAMPLE \
 	"	uniform sampler2DArray s_far;\n"\
@@ -1212,23 +1216,25 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 		#define fragColor gl_FragColor
 	)";
 #elif defined(ES3_SHADERS)
-	const char* GLSL_HEADER_VERT = R"(
-		#version 300 es
-		precision lowp  int;
-		precision highp float;
-		#define varying   out
-		#define attribute in
-		#define texture2D texture
-	)";
+	// highp ints: a phone's GPU may keep lowp to the 9 bits the language promises it (Mali's, Adreno's);
+	// and the array texture's precision, which GLSL ES gives no default
+	// (#version on the first line, as GLSL ES has it: not after the raw string's newline)
+	const char* GLSL_HEADER_VERT =
+		"#version 300 es\n"
+		"precision highp int;\n"
+		"precision highp float;\n"
+		"#define varying   out\n"
+		"#define attribute in\n"
+		"#define texture2D texture\n";
 
-	const char* GLSL_HEADER_FRAG = R"(
-		#version 300 es
-		precision lowp  int;
-		precision highp float;
-		#define varying     in
-		#define texture2D   texture
-		out vec4 fragColor;
-	)";
+	const char* GLSL_HEADER_FRAG =
+		"#version 300 es\n"
+		"precision highp int;\n"
+		"precision highp float;\n"
+		"precision highp sampler2DArray;\n"
+		"#define varying     in\n"
+		"#define texture2D   texture\n"
+		"out vec4 fragColor;\n";
 #else
 	const char* GLSL_HEADER_VERT = R"(
 		#version 140
@@ -1525,9 +1531,12 @@ static int GR_FillMargin(int w)
 	if (w <= 0 || g_windowHeight <= 0)
 		return 0;
 
-	const float wide = (float)w * ((float)g_windowWidth / (float)g_windowHeight) * 0.75f;
-	const int margin = (int)ceilf((wide - (float)w) * 0.5f);
-	return margin < 0 ? 0 : margin;
+	// in whole numbers: the width at 4:3 is w * width * 3 / (height * 4), and in floats a window of
+	// exactly 4:3 came out a hair wider where the compiler fuses the multiplications (GCC on arm64), a
+	// column of margin on each side
+	const long long excess = (long long)w * g_windowWidth * 3 - (long long)w * g_windowHeight * 4;
+	const long long per = (long long)g_windowHeight * 4 * 2;
+	return excess <= 0 ? 0 : (int)((excess + per - 1) / per);
 }
 
 // The rows that fill a window taller than 4:3 above and below a display of height h, its width filling the
@@ -1537,9 +1546,10 @@ static int GR_FillRows(int h)
 	if (h <= 0 || g_windowWidth <= 0)
 		return 0;
 
-	const float tall = (float)h * ((float)g_windowHeight / (float)g_windowWidth) * (4.0f / 3.0f);
-	const int rows = (int)ceilf((tall - (float)h) * 0.5f);
-	return rows < 0 ? 0 : rows;
+	// the height at 4:3 is h * height * 4 / (width * 3), in whole numbers as GR_FillMargin's
+	const long long excess = (long long)h * g_windowHeight * 4 - (long long)h * g_windowWidth * 3;
+	const long long per = (long long)g_windowWidth * 3 * 2;
+	return excess <= 0 ? 0 : (int)((excess + per - 1) / per);
 }
 
 // The columns a wide view adds on each side of the display: as many as fill the window's width at the
@@ -3138,10 +3148,19 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 		{
 			// reat the texture
 			const double t = GR_CostNow();
+#if USE_PBO
 			glBindTexture(GL_TEXTURE_2D, g_offscreenRTTexture);
 			//glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
 			PBO_Download(&g_glOffscreenPBO);
 			glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture);
+#else
+			// read through the framebuffer the texture is drawn in (OpenGL ES has no glGetTexImage)
+			g_frameCost.readbacks++;
+			const GLuint read = g_boundReadFramebuffer;
+			GR_BindFramebuffer(GL_READ_FRAMEBUFFER, g_glOffscreenFramebuffer);
+			glReadPixels(0, 0, g_PreviousOffscreen.w, g_PreviousOffscreen.h, GL_RGBA, GL_UNSIGNED_BYTE, g_glOffscreenPBO.pixels);
+			GR_BindFramebuffer(GL_READ_FRAMEBUFFER, read);
+#endif
 
 			// Don't forcely update VRAM
 			GR_CopyRGBAFramebufferToVRAM((u_int*)g_glOffscreenPBO.pixels, 
@@ -3306,7 +3325,7 @@ struct FarLayer
 };
 
 static FarLayer* g_farLayer;
-static int g_farLayers;			// 0: not available (OpenGL ES; a GL without array textures)
+static int g_farLayers;			// 0: not available (OpenGL ES 2; a GL without array textures)
 static int g_farHash[FAR_HASH];	// a layer plus 1; 0 empty; -1 a layer given to another rectangle
 static int g_farHashGone;
 static int g_farPending[FAR_LAYERS_MOST];
@@ -3318,6 +3337,49 @@ static unsigned int g_farFound, g_farLarger, g_farMissed, g_farMade;	// since th
 #if FAR_AVAILABLE
 static TextureID g_farTexture;
 static unsigned short* g_farTexels;	// a copy's levels, made on the CPU from its copy of VRAM, uploaded
+
+// OpenGL ES 3.0 has no 16-bit normalised textures (GL_RGBA16): half floats instead, which it filters, and
+// which keep the 16 bits' steps where they matter, near 0, the share of a texel drawn at a level far down
+// (a fixed eight bits would round 1/4096 to 0 or 1/255). Each level converted as it is uploaded
+#if defined(RENDERER_OGLES)
+#define FAR_INTERNAL_FORMAT		GL_RGBA16F
+#define FAR_TYPE				GL_HALF_FLOAT
+static unsigned short* g_farHalves;
+
+// a 16-bit normalised value (0 to 65535 for 0 to 1) as the nearest half float
+static unsigned short GR_HalfOfUnorm16(unsigned short v)
+{
+	if (v == 0)
+		return 0;
+	int e;
+	const float m = frexpf(v / 65535.0f, &e);	// the value is m times 2 to the e, m from 0.5 to 1
+	int exponent = e - 1 + 15;
+	if (exponent <= 0)	// under 2^-14: a subnormal half, in 2^-24 steps
+		return (unsigned short)lrintf(v / 65535.0f * 16777216.0f);
+	int mantissa = (int)lrintf((2.0f * m - 1.0f) * 1024.0f);
+	if (mantissa == 1024)
+	{
+		mantissa = 0;
+		exponent++;
+	}
+	return (unsigned short)((exponent << 10) | mantissa);
+}
+
+static const void* GR_FarLevelData(const unsigned short* level, int n)
+{
+	for (int i = 0; i < n * n * 4; i++)
+		g_farHalves[i] = GR_HalfOfUnorm16(level[i]);
+	return g_farHalves;
+}
+#else
+#define FAR_INTERNAL_FORMAT		GL_RGBA16
+#define FAR_TYPE				GL_UNSIGNED_SHORT
+static const void* GR_FarLevelData(const unsigned short* level, int n)
+{
+	(void)n;
+	return level;
+}
+#endif
 
 #ifndef GL_TEXTURE_MAX_ANISOTROPY
 #define GL_TEXTURE_MAX_ANISOTROPY		0x84FE
@@ -3344,7 +3406,7 @@ static void GR_FarInitialise()
 	glActiveTexture(GL_TEXTURE2);
 	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
 	for (int level = 0; level < FAR_LEVELS; level++)
-		glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA16, FAR_SIZE >> level, FAR_SIZE >> level, g_farLayers, 0, GL_RGBA, GL_UNSIGNED_SHORT, NULL);
+		glTexImage3D(GL_TEXTURE_2D_ARRAY, level, FAR_INTERNAL_FORMAT, FAR_SIZE >> level, FAR_SIZE >> level, g_farLayers, 0, GL_RGBA, FAR_TYPE, NULL);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, FAR_LEVELS - 1);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -3365,6 +3427,14 @@ static void GR_FarInitialise()
 
 	// a copy's levels: 64 by 64 and the rest, four 16-bit channels a texel
 	g_farTexels = (unsigned short*)malloc(FAR_SIZE * FAR_SIZE * 4 * sizeof(unsigned short) * 2);
+#if defined(RENDERER_OGLES)
+	g_farHalves = (unsigned short*)malloc(FAR_SIZE * FAR_SIZE * 4 * sizeof(unsigned short));
+	if (!g_farHalves)
+	{
+		free(g_farTexels);
+		g_farTexels = NULL;
+	}
+#endif
 	if (!g_farTexels)
 	{
 		GR_DestroyTexture(g_farTexture);
@@ -3383,6 +3453,10 @@ static void GR_FarShutdown()
 	GR_DestroyTexture(g_farTexture);
 	free(g_farTexels);
 	g_farTexels = NULL;
+#if defined(RENDERER_OGLES)
+	free(g_farHalves);
+	g_farHalves = NULL;
+#endif
 	free(g_farLayer);
 	g_farLayer = NULL;
 	g_farLayers = 0;
@@ -3644,7 +3718,7 @@ void GR_FarPrepare(void)
 		g_farLayer[layer].sum = GR_FarSum(g_farLayer[layer]);
 		for (int l = 0, n = FAR_SIZE; l < FAR_LEVELS; l++, n >>= 1)
 		{
-			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, layer, n, n, 1, GL_RGBA, GL_UNSIGNED_SHORT, level);
+			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, layer, n, n, 1, GL_RGBA, FAR_TYPE, GR_FarLevelData(level, n));
 			if (n == 1)
 				break;
 			// the next level, after this one in the buffer (the first goes to its second half)
@@ -3686,22 +3760,34 @@ extern "C" void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* larger, u
 }
 
 // Frame times (PsyX_FrameTimes_Enable): a ring of timer queries, one begun at each scene's start and
-// ended before its swap (GR_FrameTimeEnd), read back once the GL has the result
-#if defined(RENDERER_OGL)
+// ended before its swap (GR_FrameTimeEnd), read back once the GL has the result. OpenGL ES 3 has them
+// where the driver has GL_EXT_disjoint_timer_query (its queries are the core's, by the extension's
+// target), whose results are dropped when the GPU's clock was disturbed meanwhile (GL_GPU_DISJOINT_EXT)
+#if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
+#define FRAME_QUERIES_BUILT 1
 #ifndef GL_TIME_ELAPSED
 #define GL_TIME_ELAPSED 0x88BF
+#endif
+#ifndef GL_GPU_DISJOINT_EXT
+#define GL_GPU_DISJOINT_EXT 0x8FBB
 #endif
 #define FRAME_QUERIES 8
 static GLuint g_frameQueries[FRAME_QUERIES];
 static int g_frameQueryFirst;	// the oldest pending
 static int g_frameQueryPending;	// ended, not read
 static int g_frameQueryOpen;	// begun, not ended
+#else
+#define FRAME_QUERIES_BUILT 0
 #endif
 static int g_frameTimesOn;
 
 extern "C" int PsyX_FrameTimes_Enable(int on)
 {
-#if defined(RENDERER_OGL)
+#if FRAME_QUERIES_BUILT
+#if defined(RENDERER_OGLES)
+	if (on && !SDL_GL_ExtensionSupported("GL_EXT_disjoint_timer_query"))
+		return 0;
+#endif
 	if (on && !g_frameQueries[0])
 		glGenQueries(FRAME_QUERIES, g_frameQueries);
 	g_frameTimesOn = on;
@@ -3714,7 +3800,7 @@ extern "C" int PsyX_FrameTimes_Enable(int on)
 
 static void GR_FrameTimeBegin()
 {
-#if defined(RENDERER_OGL)
+#if FRAME_QUERIES_BUILT
 	if (!g_frameTimesOn || g_frameQueryOpen || g_frameQueryPending == FRAME_QUERIES)
 		return;
 	glBeginQuery(GL_TIME_ELAPSED, g_frameQueries[(g_frameQueryFirst + g_frameQueryPending) % FRAME_QUERIES]);
@@ -3724,7 +3810,7 @@ static void GR_FrameTimeBegin()
 
 void GR_FrameTimeEnd()
 {
-#if defined(RENDERER_OGL)
+#if FRAME_QUERIES_BUILT
 	if (!g_frameQueryOpen)
 		return;
 	glEndQuery(GL_TIME_ELAPSED);
@@ -3735,7 +3821,7 @@ void GR_FrameTimeEnd()
 
 extern "C" int PsyX_FrameTimes_Gpu(double* ms)
 {
-#if defined(RENDERER_OGL)
+#if FRAME_QUERIES_BUILT
 	if (!g_frameQueryPending)
 		return 0;
 
@@ -3750,6 +3836,12 @@ extern "C" int PsyX_FrameTimes_Gpu(double* ms)
 	glGetQueryObjectuiv(query, GL_QUERY_RESULT, &ns);
 	g_frameQueryFirst = (g_frameQueryFirst + 1) % FRAME_QUERIES;
 	g_frameQueryPending--;
+#if defined(RENDERER_OGLES)
+	GLint disjoint = 0;
+	glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
+	if (disjoint)
+		return 0;
+#endif
 	*ms = ns / 1e6;
 	return 1;
 #else

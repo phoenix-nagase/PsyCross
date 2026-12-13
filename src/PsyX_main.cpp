@@ -31,6 +31,10 @@
 #include <pla.h>
 #endif // _WIN32
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+
 #ifdef __EMSCRIPTEN__
 int strcasecmp(const char* _l, const char* _r)
 {
@@ -227,6 +231,27 @@ void PsyX_Sys_Poll(void)
 	}
 }
 
+// The application in the background (Android, iOS): the vblanks stop, as the game's thread does in SDL's
+// event pump until it is back, and the schedule starts again from its return; without, the vblank
+// callback ran on alone (the game's sound and timers) and the game came back that much later in its time
+static SDL_atomic_t g_intrPaused;
+
+static int SDLCALL PsyX_Sys_Background(void* userdata, SDL_Event* event)
+{
+	(void)userdata;
+	if (event->type == SDL_APP_WILLENTERBACKGROUND)
+	{
+		SDL_AtomicSet(&g_intrPaused, 1);
+		eprintinfo("in the background: vblanks paused\n");
+	}
+	else if (event->type == SDL_APP_DIDENTERFOREGROUND)
+	{
+		SDL_AtomicSet(&g_intrPaused, 0);
+		eprintinfo("in the foreground: vblanks resumed\n");
+	}
+	return 1;
+}
+
 int intrThreadMain(void* data)
 {
 	// the vblanks are counted against a schedule (next vblank = previous one + timestep), not by
@@ -244,8 +269,25 @@ int intrThreadMain(void* data)
 			const double timestep = g_vmode == MODE_NTSC ? FIXED_TIME_STEP_NTSC : FIXED_TIME_STEP_PAL;
 			const double now = Util_GetHPCTime(&g_vblTimer, 0);
 
+			if (SDL_AtomicGet(&g_intrPaused))
+			{
+				nextVbl = 0.0;
+				SDL_Delay(10);
+				continue;
+			}
+
 			if (nextVbl == 0.0)
 				nextVbl = now + timestep;
+
+#ifdef __ANDROID__
+			// a phone's: asleep until a millisecond before the vblank, not turning a core at full speed
+			// (and its battery) the whole time; the last millisecond waited as elsewhere, to be on time
+			if (nextVbl - now > 0.002)
+			{
+				SDL_Delay((Uint32)((nextVbl - now) * 1000.0) - 1);
+				continue;
+			}
+#endif
 
 			if (now >= nextVbl)
 			{
@@ -281,6 +323,8 @@ static int PsyX_Sys_InitialiseCore()
 #ifdef __EMSCRIPTEN__
 	Util_InitHPCTimer(&g_vblTimer);
 #else
+
+	SDL_AddEventWatch(PsyX_Sys_Background, NULL);
 
 	// virtual time: the waits make the vblanks, no thread
 	if (!g_virtualTime)
@@ -614,7 +658,7 @@ void PrintMessageToOutput(SpewType_t spewtype, char const* pMsgFormat, va_list a
 {
 	static char pTempBuffer[4096];
 	int len = 0;
-	vsprintf(&pTempBuffer[len], pMsgFormat, args);
+	vsnprintf(&pTempBuffer[len], sizeof(pTempBuffer) - len, pMsgFormat, args);
 
 #ifdef WIN32
 	Spew_ConDebugSpew(spewtype, pTempBuffer);
@@ -643,8 +687,11 @@ void PrintMessageToOutput(SpewType_t spewtype, char const* pMsgFormat, va_list a
 			console.log(UTF8ToString($0));
 		}, pTempBuffer);
 	}
+#elif defined(__ANDROID__)
+	__android_log_write(spewtype == SPEW_ERROR ? ANDROID_LOG_ERROR : spewtype == SPEW_WARNING ? ANDROID_LOG_WARN
+		: ANDROID_LOG_INFO, "PsyX", pTempBuffer);
 #else
-	printf(pTempBuffer);
+	printf("%s", pTempBuffer);
 #endif
 
 	// A warning or an error is in the file at once, should the program then
