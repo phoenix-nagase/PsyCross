@@ -96,6 +96,7 @@ extern int	GR_InitialisePSX();
 extern int	GR_InitialiseRender(char* windowName, int width, int height, int fullscreen);
 
 extern void GR_ResetDevice();
+extern void GR_ContextRestore();
 extern void GR_Shutdown();
 extern void GR_BeginScene();
 extern void GR_EndScene();
@@ -870,6 +871,10 @@ void PsyX_Sys_DoPollEvent()
 				break;
 			case SDL_QUIT:
 				PsyX_Exit();
+				break;
+			case SDL_RENDER_DEVICE_RESET:
+				// the GL context made again by SDL (Android, back from the background, the old one lost)
+				GR_ContextRestore();
 				break;
 			case SDL_WINDOWEVENT:
 				switch (event.window.event)

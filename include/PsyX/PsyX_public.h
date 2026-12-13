@@ -722,6 +722,19 @@ extern void PsyX_UpdateRGBATexture(unsigned int texture, int width, int height, 
 /* Deletes the texture */
 extern void PsyX_DestroyRGBATexture(unsigned int texture);
 
+/* The GL context lost and made again (SDL_RENDER_DEVICE_RESET: Android, when the device did not keep it
+   while the application was in the background): every object of PsyCross's is made again and VRAM
+   uploaded again. The hook is called before with 0, when the host forgets its own objects (deleting
+   them is harmless: the new context ignores names it never made, so long as nothing new is made
+   first), and after with 1, when it makes them again; a custom texture (PsyX_CreateRGBATexture) is the
+   host's to make again. PsyX_ContextsMade counts the contexts made again since the start */
+extern void PsyX_SetContextHook(void (*hook)(int made));
+extern unsigned int PsyX_ContextsMade(void);
+
+/* For tests: the GL context deleted and another made for the window, then everything made again as
+   above. 1 when it was */
+extern int PsyX_LoseContext(void);
+
 #if defined(_LANGUAGE_C_PLUS_PLUS)||defined(__cplusplus)||defined(c_plusplus)
 }
 #endif

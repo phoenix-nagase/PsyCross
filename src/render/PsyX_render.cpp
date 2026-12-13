@@ -495,8 +495,11 @@ void GR_Shutdown()
 	GR_FarShutdown();
 }
 
+static int g_swapIntervalSet = 0;	// the last set: a context made again is given it
+
 void GR_UpdateSwapIntervalState(int swapInterval)
 {
+	g_swapIntervalSet = swapInterval;
 	// not the web's, whose swap interval is its main loop's timing, which the game does not have
 #if defined(RENDERER_OGL) || (defined(RENDERER_OGLES) && !defined(__EMSCRIPTEN__))
 	SDL_GL_SetSwapInterval(swapInterval);
@@ -2307,10 +2310,9 @@ void GR_InitRG8LUT()
 	}
 }
 
-int GR_InitialisePSX()
+// The GL's objects: the textures, shaders, framebuffers and buffers, and the state set once
+static void GR_CreateDeviceObjects()
 {
-	SDL_memset(vram, 0, VRAM_WIDTH * VRAM_HEIGHT * sizeof(unsigned short));
-	GR_InitRG8LUT();
 	GR_GenerateCommonTextures();
 	GR_InitialisePSXShaders();
 	GR_FarInitialise();
@@ -2428,11 +2430,19 @@ int GR_InitialisePSX()
 #endif
 
 	GR_InitialiseScreen();
+}
+
+int GR_InitialisePSX()
+{
+	SDL_memset(vram, 0, VRAM_WIDTH * VRAM_HEIGHT * sizeof(unsigned short));
+	GR_InitRG8LUT();
+	GR_CreateDeviceObjects();
 
 	GR_ResetDevice();
 
 	return 1;
 }
+
 
 void GR_Ortho2D(float left, float right, float bottom, float top, float znear, float zfar)
 {
@@ -3798,6 +3808,23 @@ extern "C" int PsyX_FrameTimes_Enable(int on)
 #endif
 }
 
+// The queries of a context lost (0): forgotten, with those pending; made again in the new one (1)
+static void GR_FrameTimesContext(int made)
+{
+#if FRAME_QUERIES_BUILT
+	if (!made)
+	{
+		glDeleteQueries(FRAME_QUERIES, g_frameQueries);
+		memset(g_frameQueries, 0, sizeof(g_frameQueries));
+		g_frameQueryFirst = g_frameQueryPending = g_frameQueryOpen = 0;
+	}
+	else if (g_frameTimesOn)
+		glGenQueries(FRAME_QUERIES, g_frameQueries);
+#else
+	(void)made;
+#endif
+}
+
 static void GR_FrameTimeBegin()
 {
 #if FRAME_QUERIES_BUILT
@@ -4250,5 +4277,121 @@ void GR_PopDebugLabel()
 	if (!glPopDebugGroup)
 		return;
 	glPopDebugGroup();
+#endif
+}
+
+// The GL context lost and made again (Android's, after the application was in the background, when the
+// device did not keep it; SDL_RENDER_DEVICE_RESET): every object of the old one is gone with it. Their
+// names are forgotten (deleted as a shutdown deletes them, before anything is made: the new context,
+// which never made them, ignores them), every one made again, VRAM uploaded again from the CPU's copy
+// (the frames the GPU stored in it and the CPU did not fetch are gone: the game draws its next frame
+// anew), the custom textures' and the vector shapes' masks made again, and the host told before and
+// after (PsyX_SetContextHook) to do the same with its own
+static void (*g_contextHook)(int made) = NULL;
+static unsigned int g_contextsMade = 0;
+
+extern "C" void PsyX_SetContextHook(void (*hook)(int made))
+{
+	g_contextHook = hook;
+}
+
+extern "C" unsigned int PsyX_ContextsMade(void)
+{
+	return g_contextsMade;
+}
+
+void Vector_ContextLost(void);
+void Vector_ContextMade(void);
+static void GR_FrameTimesContext(int made);
+
+void GR_ContextRestore()
+{
+	eprintwarn("the GL context was made again: its objects made again\n");
+
+	// the host's own first: nothing new is made before every old name is forgotten
+	if (g_contextHook)
+		g_contextHook(0);
+
+	GR_Shutdown();
+	for (int i = 0; i < SCREEN_TARGETS; i++)
+		GR_DeleteScreenTarget(&g_screenTargets[i]);
+	g_screen = NULL;
+	g_glScreenFramebuffer = 0;
+	g_screenTexture = 0;
+	g_glScreenResolveFramebuffer = 0;
+	for (int i = 0; i < SCENE_BASES; i++)
+	{
+		if (g_sceneBases[i].texture)
+			GR_DestroyTexture(g_sceneBases[i].texture);
+		if (g_sceneBases[i].framebuffer)
+			GR_DeleteFramebuffer(&g_sceneBases[i].framebuffer);
+		memset(&g_sceneBases[i], 0, sizeof(g_sceneBases[i]));
+	}
+	glDeleteVertexArrays(1, &g_glScreenVertexArray);
+	glDeleteBuffers(1, &g_glScreenVertexBuffer);
+	g_glScreenVertexArray = g_glScreenVertexBuffer = 0;
+	// the programs, which the new context would refuse to delete: forgotten
+	g_screenShader = 0;
+	memset(&g_gpu_shader_4, 0, sizeof(PSXGPU_Shader));
+	memset(&g_gpu_shader_8, 0, sizeof(PSXGPU_Shader));
+	memset(&g_gpu_shader_16, 0, sizeof(PSXGPU_Shader));
+	memset(&g_gpu_shader_32_rgba, 0, sizeof(PSXGPU_Shader));
+	memset(&g_gpu_shader_vector, 0, sizeof(PSXGPU_Shader));
+	GR_FrameTimesContext(0);
+	Vector_ContextLost();
+
+	// what PsyCross takes as bound and set: nothing
+	g_whiteTexture = g_fbTexture = g_offscreenRTTexture = (TextureID)-1;
+	g_vramTexture = g_rgLutTexture = 0;
+	g_lastBoundTexture = (TextureID)-1;
+	g_PreviousShader = (ShaderID)-1;
+	g_curPsxShader = NULL;
+	g_PreviousBlendMode = BM_NONE;
+	g_PreviousDepthMode = 0;
+	g_PreviousStencilMode = 0;
+	g_PreviousScissorState = 0;
+	g_PreviousOffscreenState = 0;
+	g_PreviousMeshDepth = 0;
+	g_boundDrawFramebuffer = g_boundReadFramebuffer = 0;
+	g_screenResolved = false;
+	g_vramStaleCount = 0;
+	while (glGetError() != GL_NO_ERROR)
+		;
+
+#ifdef USE_GLAD
+	// the functions, which a GL may give again for a new context
+	gladLoadGL();
+#endif
+	GR_CreateDeviceObjects();
+	g_vramDirtyAll = true;
+	Vector_ContextMade();
+	GR_FrameTimesContext(1);
+	GR_UpdateSwapIntervalState(g_swapIntervalSet);
+	g_contextsMade++;
+
+	if (g_contextHook)
+		g_contextHook(1);
+}
+
+// For tests: the GL context deleted and another made for the window, as a device that loses it makes
+// one, and every object made again in it (GR_ContextRestore)
+extern "C" int PsyX_LoseContext(void)
+{
+#if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
+	SDL_GLContext old = SDL_GL_GetCurrentContext();
+	if (!g_window || !old)
+		return 0;
+	SDL_GL_MakeCurrent(g_window, NULL);
+	SDL_GL_DeleteContext(old);
+	SDL_GLContext made = SDL_GL_CreateContext(g_window);
+	if (!made || SDL_GL_MakeCurrent(g_window, made) != 0)
+	{
+		eprinterr("the GL context could not be made again: %s\n", SDL_GetError());
+		return 0;
+	}
+	GR_ContextRestore();
+	return 1;
+#else
+	return 0;
 #endif
 }
