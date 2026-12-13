@@ -1949,10 +1949,14 @@ extern "C" unsigned int PsyX_Sharp2DCount(void)
 	return g_sharp2DDrawn;
 }
 
-// 2D pictures filtered (PsyX_SetPictureFilter): the vertices' code for a 2D primitive of w by h texels
-// (6 blended, 7 doubled), or 0: not a picture, or no filter
+// 2D pictures filtered (PsyX_SetPictureFilter), and the narrower 2D primitives, text (PsyX_SetTextFilter):
+// the vertices' code for a 2D primitive of w by h texels (6 blended, 7 doubled), with FILTER_TEXT for
+// text, or 0: no filter for it
 static int g_pictureFilter = 0;
+static int g_textFilter = 0;
 static unsigned int g_picturesDrawn = 0;
+static unsigned int g_textDrawn = 0;
+#define FILTER_TEXT 0x100
 extern int g_rgbaFilter;	// PsyX_render.cpp
 static unsigned int g_rgbaFiltered = 0;
 
@@ -1966,16 +1970,29 @@ extern "C" unsigned int PsyX_PictureFilterCount(void)
 	return g_picturesDrawn;
 }
 
+extern "C" void PsyX_SetTextFilter(int mode)
+{
+	g_textFilter = mode == PSYX_PICTURE_SMOOTH || mode == PSYX_PICTURE_SCALE2X ? mode : 0;
+}
+
+extern "C" unsigned int PsyX_TextFilterCount(void)
+{
+	return g_textDrawn;
+}
+
 extern "C" unsigned int PsyX_RGBAFilterCount(void)
 {
 	return g_rgbaFiltered;
 }
 
+// a picture is 16 texels or more both across and down; anything narrower is text
 static int PictureCode(int w, int h)
 {
-	if (!g_pictureFilter || w < 16 || h < 16 || !GR_Sharp2DAvailable() || overrideTexture != 0 || !ActiveAreaOnScreen())
+	const bool picture = w >= 16 && h >= 16;
+	const int mode = picture ? g_pictureFilter : g_textFilter;
+	if (!mode || w <= 0 || h <= 0 || !GR_Sharp2DAvailable() || overrideTexture != 0 || !ActiveAreaOnScreen())
 		return 0;
-	return g_pictureFilter == PSYX_PICTURE_SMOOTH ? 6 : 7;
+	return (mode == PSYX_PICTURE_SMOOTH ? 6 : 7) | (picture ? 0 : FILTER_TEXT);
 }
 
 static bool SharpActive()
@@ -1987,7 +2004,7 @@ static bool SharpActive()
 static bool SharpQuad(const VERTTYPE* p0, const VERTTYPE* p1, const VERTTYPE* p2, const VERTTYPE* p3,
 	const unsigned char* uv0, const unsigned char* uv1, const unsigned char* uv2, const unsigned char* uv3)
 {
-	if (!SharpActive() && !PictureCode(256, 256))
+	if (!SharpActive() && !PictureCode(256, 256) && !PictureCode(1, 1))
 		return false;
 	// the screen's: 0 and 1 a row, or 0 and 1 a column
 	const bool rows = p0[1] == p1[1] && p2[1] == p3[1] && p0[0] == p2[0] && p1[0] == p3[0];
@@ -2000,16 +2017,18 @@ static bool SharpQuad(const VERTTYPE* p0, const VERTTYPE* p1, const VERTTYPE* p2
 }
 
 // Marks the four vertices of a primitive made (before TriangulateQuad) as a sharp 2D one's, its texels
-// u0 to u1 and v0 to v1, the last included
+// u0 to u1 and v0 to v1, the last included; or a filtered one's (PictureCode's code)
 static void MarkSharp(GrVertex* vertex, int u0, int v0, int u1, int v1, int code = 5)
 {
 	if (code == 5)
 		g_sharp2DDrawn++;
+	else if (code & FILTER_TEXT)
+		g_textDrawn++;
 	else
 		g_picturesDrawn++;
 	for (int i = 0; i < 4; i++)
 	{
-		vertex[i]._p1 = (char)code;
+		vertex[i]._p1 = (char)(code & 0xFF);
 		vertex[i].fu0 = (unsigned char)u0;
 		vertex[i].fv0 = (unsigned char)v0;
 		vertex[i].fu1 = (unsigned char)u1;
@@ -2034,7 +2053,7 @@ static void MarkSharpQuad(GrVertex* vertex, bool picture = false)
 	}
 	if (u1 > u0) u1--;
 	if (v1 > v0) v1--;
-	// a picture (PsyX_SetPictureFilter) by its texels' size
+	// a picture or text (PsyX_SetPictureFilter, PsyX_SetTextFilter) by its texels' size
 	const int code = picture ? PictureCode(u1 - u0 + 1, v1 - v0 + 1) : 0;
 	if (!code && !SharpActive())
 		return;
@@ -2751,7 +2770,7 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 // texels 0 on; drawn here as one rectangle for each piece of the page it reads
 static void MakeSprite(VERTTYPE* p0, unsigned char* uv, short clut, int w, int h, bool shadeTexOn, unsigned char* rgb, ushort gteIndex, bool sharp)
 {
-	// a picture's filter in the place of the sharp texels
+	// a picture's or text's filter in the place of the sharp texels
 	const int picture = sharp ? PictureCode(w, h) : 0;
 	for (int dy = 0; dy < h;)
 	{
@@ -2880,7 +2899,7 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 	{
 		SPRT_8* poly = (SPRT_8*)polyTag;
 
-		const bool sharp = SharpActive();
+		const bool sharp = SharpActive() || PictureCode(8, 8) != 0;
 		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
 		g_splitCoverage = false;

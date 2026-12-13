@@ -375,6 +375,15 @@ extern unsigned int PsyX_Sharp2DCount(void);
 extern void PsyX_SetPictureFilter(int mode);
 extern unsigned int PsyX_PictureFilterCount(void);
 
+/* 2D text filtered: the same filters (PSYX_PICTURE_SMOOTH, PSYX_PICTURE_SCALE2X), by the same rules,
+   for the 2D primitives PsyX_SetPictureFilter leaves out, those whose texels are fewer than 16 across
+   or down (a font's cells, a HUD's numbers, labels and marks): textured rectangles (SPRT, SPRT_8) and
+   upright textured quads (POLY_FT4). 0 (the default): none.
+   PsyX_TextFilterCount: the primitives drawn so since the start (a sprite reaching past its texture
+   page's edge counts once for each piece) */
+extern void PsyX_SetTextFilter(int mode);
+extern unsigned int PsyX_TextFilterCount(void);
+
 /* Custom textures (DR_PSYX_TEX: a movie's frames in true colour) filtered: 0 the nearest texel (the
    default); 1 bilinear, the four texels about each pixel blended; 2 bicubic (Catmull-Rom), the
    sixteen about it, crisper than the blend. Filtered, a texel lies from its number to the next (the
