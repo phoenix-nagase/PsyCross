@@ -84,6 +84,32 @@ int g_cfg_bilinearFiltering = 0;
 
 extern "C" float g_meshNear;	// PsyX_Mesh.cpp
 
+#if USE_OPENGL
+// The framebuffers bound for drawing and for reading, kept here rather than asked of the GL: a GL that
+// runs the commands on a thread of its own (NVIDIA's "threaded optimization") answers glGetIntegerv only
+// once that thread has run every command before it, the calling thread waiting
+static GLuint g_boundDrawFramebuffer, g_boundReadFramebuffer;
+
+static void GR_BindFramebuffer(GLenum target, GLuint framebuffer)
+{
+	if (target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER)
+		g_boundDrawFramebuffer = framebuffer;
+	if (target == GL_FRAMEBUFFER || target == GL_READ_FRAMEBUFFER)
+		g_boundReadFramebuffer = framebuffer;
+	glBindFramebuffer(target, framebuffer);
+}
+
+// one deleted while bound leaves 0 bound in its place
+static void GR_DeleteFramebuffer(GLuint* framebuffer)
+{
+	if (g_boundDrawFramebuffer == *framebuffer)
+		g_boundDrawFramebuffer = 0;
+	if (g_boundReadFramebuffer == *framebuffer)
+		g_boundReadFramebuffer = 0;
+	glDeleteFramebuffers(1, framebuffer);
+}
+#endif
+
 
 // What a scene costs (PsyX_FrameCost_Last): the one being drawn, counted as it goes, and the last ended
 PsyX_FrameCost g_frameCost;
@@ -452,9 +478,9 @@ void GR_Shutdown()
 
 	PBO_Destroy(&g_glOffscreenPBO);
 
-	glDeleteFramebuffers(1, &g_glBlitFramebuffer);
-	glDeleteFramebuffers(1, &g_glOffscreenFramebuffer);
-	glDeleteFramebuffers(1, &g_glVRAMFramebuffer);
+	GR_DeleteFramebuffer(&g_glBlitFramebuffer);
+	GR_DeleteFramebuffer(&g_glOffscreenFramebuffer);
+	GR_DeleteFramebuffer(&g_glVRAMFramebuffer);
 
 	GR_DestroyTexture(g_vramTexture);
 
@@ -493,7 +519,7 @@ void GR_BeginScene()
 
 	// drawing on screen is to the screen's render target (the window's size may have changed its scale)
 	GR_UpdateScreenTarget();
-	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 	GR_ClearRect(0, 0, g_screenTargetWidth, g_screenTargetHeight, 0.0f, 0.0f, 0.0f, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 	GR_FillMargins();
 	GR_BindScreen();
@@ -1623,10 +1649,10 @@ static void GR_ResolveScreen(int x, int y, int w, int h)
 	// a blit is cut by the scissor
 	if (g_PreviousScissorState)
 		glDisable(GL_SCISSOR_TEST);
-	glBindFramebuffer(GL_READ_FRAMEBUFFER, g_glScreenFramebuffer);
-	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glScreenResolveFramebuffer);
+	GR_BindFramebuffer(GL_READ_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_BindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glScreenResolveFramebuffer);
 	glBlitFramebuffer(x, y, x + w, y + h, x, y, x + w, y + h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 	if (g_PreviousScissorState)
 		glEnable(GL_SCISSOR_TEST);
 #else
@@ -1675,9 +1701,9 @@ static void GR_DeleteScreenTarget(ScreenTarget* t)
 	if (t->texture)
 		GR_DestroyTexture(t->texture);
 	if (t->framebuffer)
-		glDeleteFramebuffers(1, &t->framebuffer);
+		GR_DeleteFramebuffer(&t->framebuffer);
 	if (t->resolveFramebuffer)
-		glDeleteFramebuffers(1, &t->resolveFramebuffer);
+		GR_DeleteFramebuffer(&t->resolveFramebuffer);
 	if (t->depthStencil)
 		glDeleteRenderbuffers(1, &t->depthStencil);
 	if (t->color)
@@ -1709,12 +1735,12 @@ static void GR_MakeScreenTarget(ScreenTarget* t)
 	{
 		// the texture is the resolved copy's; the screen is drawn to renderbuffers of so many samples
 		glGenFramebuffers(1, &t->resolveFramebuffer);
-		glBindFramebuffer(GL_FRAMEBUFFER, t->resolveFramebuffer);
+		GR_BindFramebuffer(GL_FRAMEBUFFER, t->resolveFramebuffer);
 		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->texture, 0);
 		GR_ClearRect(0, 0, width, height, 0.0f, 0.0f, 0.0f, GL_COLOR_BUFFER_BIT);
 
 		glGenRenderbuffers(1, &t->color);
-		glBindFramebuffer(GL_FRAMEBUFFER, t->framebuffer);
+		GR_BindFramebuffer(GL_FRAMEBUFFER, t->framebuffer);
 		glBindRenderbuffer(GL_RENDERBUFFER, t->color);
 		glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, width, height);
 		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, t->color);
@@ -1725,7 +1751,7 @@ static void GR_MakeScreenTarget(ScreenTarget* t)
 	else
 #endif
 	{
-	glBindFramebuffer(GL_FRAMEBUFFER, t->framebuffer);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, t->framebuffer);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t->texture, 0);
 
 	// depth and stencil together where the GL has them (WebGL 1 by its own name), else the stencil alone
@@ -1880,8 +1906,8 @@ static void GR_UpdateScreenTarget()
 #if SCREEN_MULTISAMPLE
 		if (found->samples > 1)
 		{
-			glBindFramebuffer(GL_READ_FRAMEBUFFER, found->framebuffer);
-			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, found->resolveFramebuffer);
+			GR_BindFramebuffer(GL_READ_FRAMEBUFFER, found->framebuffer);
+			GR_BindFramebuffer(GL_DRAW_FRAMEBUFFER, found->resolveFramebuffer);
 			if (g_PreviousScissorState)
 				glDisable(GL_SCISSOR_TEST);
 			glBlitFramebuffer(0, 0, found->width, found->height, 0, 0, found->width, found->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -1889,7 +1915,7 @@ static void GR_UpdateScreenTarget()
 				glEnable(GL_SCISSOR_TEST);
 		}
 #endif
-		glBindFramebuffer(GL_FRAMEBUFFER, made.framebuffer);
+		GR_BindFramebuffer(GL_FRAMEBUFFER, made.framebuffer);
 		int sx, sy, sw, sh;
 		GR_TargetRect(&made, found->x - found->margin, found->y - found->rows, found->w + 2 * found->margin, found->h + 2 * found->rows, &sx, &sy, &sw, &sh);
 		GR_SetViewPort(sx, sy, sw, sh);
@@ -1908,7 +1934,7 @@ static void GR_UpdateScreenTarget()
 		GR_DeleteScreenTarget(slot);
 	}
 	*slot = made;
-	glBindFramebuffer(GL_FRAMEBUFFER, slot->framebuffer);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, slot->framebuffer);
 	GR_ScreenFromVRAM(slot);
 	GR_UseScreen(slot);
 }
@@ -1979,7 +2005,7 @@ static void GR_BindScreen()
 	int x, y, w, h;
 	GR_ScreenRect(activeDispEnv.disp.x - m, activeDispEnv.disp.y - r, activeDispEnv.disp.w + 2 * m, activeDispEnv.disp.h + 2 * r, &x, &y, &w, &h);
 
-	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 	GR_SetViewPort(x, y, w, h);
 }
 
@@ -2004,12 +2030,12 @@ static void GR_BlitWhole(GLuint from, GLuint to, TextureID toTexture, int w, int
 	if (g_PreviousScissorState)
 		glDisable(GL_SCISSOR_TEST);
 #if SCREEN_MULTISAMPLE
-	glBindFramebuffer(GL_READ_FRAMEBUFFER, from);
-	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
+	GR_BindFramebuffer(GL_READ_FRAMEBUFFER, from);
+	GR_BindFramebuffer(GL_DRAW_FRAMEBUFFER, to);
 	glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
 #else
 	(void)to;
-	glBindFramebuffer(GL_FRAMEBUFFER, from);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, from);
 	glBindTexture(GL_TEXTURE_2D, toTexture);
 	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
 	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
@@ -2028,12 +2054,12 @@ int GR_Between_Save(int slot)
 		if (b.texture)
 			GR_DestroyTexture(b.texture);
 		if (b.framebuffer)
-			glDeleteFramebuffers(1, &b.framebuffer);
+			GR_DeleteFramebuffer(&b.framebuffer);
 		b.width = g_screen->width;
 		b.height = g_screen->height;
 		b.texture = GR_CreateRGBATexture(b.width, b.height, NULL);
 		glGenFramebuffers(1, &b.framebuffer);
-		glBindFramebuffer(GL_FRAMEBUFFER, b.framebuffer);
+		GR_BindFramebuffer(GL_FRAMEBUFFER, b.framebuffer);
 		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, b.texture, 0);
 	}
 	b.target = g_screen;
@@ -2060,7 +2086,7 @@ void GR_Between_Restore(int slot)
 {
 	const SceneBase& b = g_sceneBases[slot];
 	// drawn, not copied: a copy cannot go into a multisampled target everywhere (OpenGL ES)
-	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 	GR_SetViewPort(0, 0, b.width, b.height);
 	GR_DrawScreenTexture(b.texture, 0.0f, 0.0f, 1.0f, 1.0f);
 	GR_ClearRect(0, 0, g_screenTargetWidth, g_screenTargetHeight, 0.0f, 0.0f, 0.0f, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -2101,7 +2127,7 @@ static void GR_ShowScreen()
 		GR_ResolveScreen(x, y, w, h);
 	}
 
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, 0);
 	GR_SetViewPort(0, 0, g_windowWidth, g_windowHeight);
 
 	if (activeDispEnv.disp.w <= 0 || activeDispEnv.disp.h <= 0)
@@ -2137,7 +2163,7 @@ static void GR_ShowScreen()
 		GR_SetViewPort(0, 0, g_windowWidth, g_windowHeight);
 	}
 
-	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 }
 
 void GR_CompilePSXShader(PSXGPU_Shader* sh, const char* source)
@@ -2221,13 +2247,13 @@ int GR_InitialisePSX()
 
 		glGenFramebuffers(1, &g_glBlitFramebuffer);
 		{
-			glBindFramebuffer(GL_FRAMEBUFFER, g_glBlitFramebuffer);
+			GR_BindFramebuffer(GL_FRAMEBUFFER, g_glBlitFramebuffer);
 
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_fbTexture, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			GR_BindFramebuffer(GL_FRAMEBUFFER, 0);
 		}
 	}
 
@@ -2252,13 +2278,13 @@ int GR_InitialisePSX()
 
 		glGenFramebuffers(1, &g_glOffscreenFramebuffer);
 		{
-			glBindFramebuffer(GL_FRAMEBUFFER, g_glOffscreenFramebuffer);
+			GR_BindFramebuffer(GL_FRAMEBUFFER, g_glOffscreenFramebuffer);
 
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_offscreenRTTexture, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			GR_BindFramebuffer(GL_FRAMEBUFFER, 0);
 		}
 	}
 
@@ -2279,13 +2305,13 @@ int GR_InitialisePSX()
 		// VRAM framebuffer for offscreen blitting to VRAM
 		glGenFramebuffers(1, &g_glVRAMFramebuffer);
 		{
-			glBindFramebuffer(GL_FRAMEBUFFER, g_glVRAMFramebuffer);
+			GR_BindFramebuffer(GL_FRAMEBUFFER, g_glVRAMFramebuffer);
 
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_vramTexture, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
 
-			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			GR_BindFramebuffer(GL_FRAMEBUFFER, 0);
 		}
 	}
 
@@ -2602,8 +2628,7 @@ void GR_Clear(int x, int y, int w, int h, unsigned char r, unsigned char g, unsi
 {
 	g_screenResolved = false;
 #if USE_OPENGL
-	GLint bound = 0;
-	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &bound);
+	const GLuint bound = g_boundDrawFramebuffer;
 
 	for (int i = 0; i < SCREEN_TARGETS; i++)
 	{
@@ -2630,10 +2655,10 @@ void GR_Clear(int x, int y, int w, int h, unsigned char r, unsigned char g, unsi
 
 		int sx, sy, sw, sh;
 		GR_TargetRect(t, x0, y0, x1 - x0, y1 - y0, &sx, &sy, &sw, &sh);
-		glBindFramebuffer(GL_FRAMEBUFFER, t->framebuffer);
+		GR_BindFramebuffer(GL_FRAMEBUFFER, t->framebuffer);
 		GR_ClearRect(sx, sy, sw, sh, r / 255.0f, g / 255.0f, b / 255.0f, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	}
-	glBindFramebuffer(GL_FRAMEBUFFER, bound);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, bound);
 #endif
 }
 
@@ -2760,11 +2785,10 @@ static void GR_VRAMReadBack(const RECT16& r)
 	u_int* pixels = (u_int*)malloc((size_t)r.w * r.h * sizeof(u_int));
 	if (!pixels)
 		return;
-	GLint read = 0;
-	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-	glBindFramebuffer(GL_READ_FRAMEBUFFER, g_glBlitFramebuffer);
+	const GLuint read = g_boundReadFramebuffer;
+	GR_BindFramebuffer(GL_READ_FRAMEBUFFER, g_glBlitFramebuffer);
 	glReadPixels(r.x, r.y, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-	glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+	GR_BindFramebuffer(GL_READ_FRAMEBUFFER, read);
 	GR_CopyRGBAFramebufferToVRAM(pixels, r.x, r.y, r.w, r.h, 0, 0);
 	GR_VRAMWritten(r.x, r.y, r.w, r.h);
 	free(pixels);
@@ -2974,7 +2998,7 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 		g_PreviousOffscreen = *offscreenRect;
 
 		GR_SetViewPort(0, 0, offscreenRect->w, offscreenRect->h);
-		glBindFramebuffer(GL_FRAMEBUFFER, g_glOffscreenFramebuffer);
+		GR_BindFramebuffer(GL_FRAMEBUFFER, g_glOffscreenFramebuffer);
 
 		// clear it out
 		glClearColor(0.5f, 0.5f, 0.5f, 0.0f);
@@ -2985,22 +3009,22 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 #if USE_OFFSCREEN_BLIT
 		// before drawing set source and target
 		{
-			glBindFramebuffer(GL_FRAMEBUFFER, g_glVRAMFramebuffer);
+			GR_BindFramebuffer(GL_FRAMEBUFFER, g_glVRAMFramebuffer);
 
 			// rebind texture
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_vramTexture, 0);
 
 			// setup draw and read framebuffers
-			glBindFramebuffer(GL_READ_FRAMEBUFFER, g_glOffscreenFramebuffer);					// source is backbuffer
-			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glVRAMFramebuffer);
+			GR_BindFramebuffer(GL_READ_FRAMEBUFFER, g_glOffscreenFramebuffer);					// source is backbuffer
+			GR_BindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glVRAMFramebuffer);
 
 			glBlitFramebuffer(0, 0, g_PreviousOffscreen.w, g_PreviousOffscreen.h, 
 								g_PreviousOffscreen.x, g_PreviousOffscreen.y + g_PreviousOffscreen.h, g_PreviousOffscreen.x + g_PreviousOffscreen.w, g_PreviousOffscreen.y,
 								GL_COLOR_BUFFER_BIT, GL_NEAREST);
 
 			// done, unbind
-			glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+			GR_BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+			GR_BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 		}
 #endif
 		
@@ -3045,18 +3069,18 @@ void GR_StoreFrameBuffer(int x, int y, int w, int h)
 
 	// (a multisampled screen's resolved copy: a blit from many samples cannot scale)
 	GR_ResolveScreen(sx, sy, sw, sh);
-	glBindFramebuffer(GL_READ_FRAMEBUFFER, g_screenSamples > 1 ? g_glScreenResolveFramebuffer : g_glScreenFramebuffer);	// source is the screen
-	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glBlitFramebuffer);
+	GR_BindFramebuffer(GL_READ_FRAMEBUFFER, g_screenSamples > 1 ? g_glScreenResolveFramebuffer : g_glScreenFramebuffer);	// source is the screen
+	GR_BindFramebuffer(GL_DRAW_FRAMEBUFFER, g_glBlitFramebuffer);
 
 	// the screen's top row at the area's first: the rows read back in VRAM's order
 	glBlitFramebuffer(sx, sy, sx + sw, sy + sh, x, y + h, x + w, y, GL_COLOR_BUFFER_BIT, GL_LINEAR);
 
 	// done, unbind
-	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+	GR_BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	GR_BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
 
 	// after drawing
-	glBindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, g_glScreenFramebuffer);
 
 	GR_VRAMStored(x, y, w, h);
 #endif
@@ -3681,9 +3705,8 @@ void GR_SwapWindow()
 #if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
 	// the window's framebuffer bound for the swap: the frame ends with another one bound (VRAM's, the frame
 	// buffer stored back into it), and macOS's GL shows nothing of a swap made so
-	GLint framebuffer;
-	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	const GLuint framebuffer = g_boundDrawFramebuffer;
+	GR_BindFramebuffer(GL_FRAMEBUFFER, 0);
 
 	// the game's overlay over the frame, at the window's resolution (g_cfg_overlay)
 	if (g_cfg_overlay)
@@ -3691,7 +3714,7 @@ void GR_SwapWindow()
 
 	SDL_GL_SwapWindow(g_window);
 
-	glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+	GR_BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
 #endif
 
 	//glFinish();
@@ -3993,11 +4016,12 @@ void GR_UpdateVertexBuffer(const GrVertex* vertices, int num_vertices)
 	GR_BindVertexBuffer();
 
 #if USE_OPENGL
-	// the buffer's storage given up first (orphaned): the GL gives fresh storage for these vertices and
-	// keeps the old for the draws not yet done, rather than waiting for them (a frame draws a few tables
-	// into the two buffers, the GPU still drawing the last)
-	glBufferData(GL_ARRAY_BUFFER, sizeof(GrVertex) * MAX_VERTEX_BUFFER_SIZE, NULL, GL_DYNAMIC_DRAW);
-	glBufferSubData(GL_ARRAY_BUFFER, 0, num_vertices * sizeof(GrVertex), vertices);
+	// fresh storage of these vertices' size, given them in the same call: the GL keeps the old for the
+	// draws not yet done, rather than waiting for them (a frame draws a few tables into the two buffers,
+	// the GPU still drawing the last). The buffer's whole room given up and its start written after
+	// (glBufferData of 3.4 MB, then glBufferSubData) cost a fresh 3.4 MB a table: on Windows' Mesa four
+	// times the upload of the vertices alone
+	glBufferData(GL_ARRAY_BUFFER, num_vertices * sizeof(GrVertex), vertices, GL_STREAM_DRAW);
 #else
 #error
 #endif
