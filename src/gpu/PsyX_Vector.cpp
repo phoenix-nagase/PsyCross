@@ -27,7 +27,8 @@ struct VectorShape
 {
 	int first, count;		// its strokes in g_strokes
 	float pen;
-	float x0, y0, x1, y1;	// the strokes' bounds
+	float x0, y0, x1, y1;	// the lines' bounds (the pen's middle)
+	float bx0, by0, bx1, by1;	// the boxes'
 };
 
 struct VectorMap
@@ -94,16 +95,32 @@ extern "C" int PsyX_Vector_Shape(const PsyX_VectorStroke* strokes, int count, fl
 	s.first = (int)g_strokes.size();
 	s.count = count;
 	s.pen = pen;
-	s.x0 = s.y0 = 1e30f;
-	s.x1 = s.y1 = -1e30f;
+	s.x0 = s.y0 = s.bx0 = s.by0 = 1e30f;
+	s.x1 = s.y1 = s.bx1 = s.by1 = -1e30f;
 	for (int i = 0; i < count; i++)
 	{
 		const PsyX_VectorStroke& k = strokes[i];
-		s.x0 = fminf(s.x0, fminf(k.x0, k.x1));
-		s.x1 = fmaxf(s.x1, fmaxf(k.x0, k.x1));
-		s.y0 = fminf(s.y0, fminf(k.y0, k.y1));
-		s.y1 = fmaxf(s.y1, fmaxf(k.y0, k.y1));
+		if (k.kind == PSYX_VECTOR_BOX)
+		{
+			s.bx0 = fminf(s.bx0, fminf(k.x0, k.x1));
+			s.bx1 = fmaxf(s.bx1, fmaxf(k.x0, k.x1));
+			s.by0 = fminf(s.by0, fminf(k.y0, k.y1));
+			s.by1 = fmaxf(s.by1, fmaxf(k.y0, k.y1));
+		}
+		else if (k.kind == PSYX_VECTOR_LINE)
+		{
+			s.x0 = fminf(s.x0, fminf(k.x0, k.x1));
+			s.x1 = fmaxf(s.x1, fmaxf(k.x0, k.x1));
+			s.y0 = fminf(s.y0, fminf(k.y0, k.y1));
+			s.y1 = fmaxf(s.y1, fmaxf(k.y0, k.y1));
+		}
 		g_strokes.push_back(k);
+	}
+	if (s.x0 > s.x1 && s.bx0 > s.bx1)
+	{
+		// nothing but cuts: no shape
+		g_strokes.resize(s.first);
+		return 0;
 	}
 	g_shapes.push_back(s);
 	return (int)g_shapes.size();
@@ -150,9 +167,27 @@ extern "C" int PsyX_Vector_Mapped(int page, int u, int v, int w, int h)
 	return it == g_maps.end() ? -1 : it->second.shape;
 }
 
+static float g_placedOff = 0.0f, g_placedPast = 0.0f;
+
 void Vector_Drawn(void)
 {
 	g_drawnCount++;
+}
+
+void Vector_Placed(float off, float past)
+{
+	if (off > g_placedOff)
+		g_placedOff = off;
+	if (past > g_placedPast)
+		g_placedPast = past;
+}
+
+extern "C" void PsyX_Vector_Placed(float* off, float* past)
+{
+	if (off)
+		*off = g_placedOff;
+	if (past)
+		*past = g_placedPast;
 }
 
 int Vector_Find(int page, int u, int v, int w, int h, int* ink)
@@ -228,10 +263,26 @@ bool Vector_Mask(int shape, float sx, float sy, VectorMask* mask)
 	const float half = pen * 0.5f;
 
 	VectorMask m;
-	m.left = (int)floorf(s.x0 * sx - half) - 1;
-	m.top = (int)floorf(s.y0 * sy - half) - 1;
-	m.w = (int)ceilf(s.x1 * sx + half) + 2 - m.left;
-	m.h = (int)ceilf(s.y1 * sy + half) + 2 - m.top;
+	// the lines' pen and the boxes' sides, and a pixel about them
+	float l = 1e30f, t = 1e30f, rr = -1e30f, bb = -1e30f;
+	if (s.x0 <= s.x1)
+	{
+		l = s.x0 * sx - half - 0.5f;
+		rr = s.x1 * sx + half + 0.5f;
+		t = s.y0 * sy - half - 0.5f;
+		bb = s.y1 * sy + half + 0.5f;
+	}
+	if (s.bx0 <= s.bx1)
+	{
+		l = fminf(l, floorf(s.bx0 * sx + 0.5f));
+		rr = fmaxf(rr, floorf(s.bx1 * sx + 0.5f));
+		t = fminf(t, floorf(s.by0 * sy + 0.5f));
+		bb = fmaxf(bb, floorf(s.by1 * sy + 0.5f));
+	}
+	m.left = (int)floorf(l) - 1;
+	m.top = (int)floorf(t) - 1;
+	m.w = (int)ceilf(rr) + 1 - m.left;
+	m.h = (int)ceilf(bb) + 1 - m.top;
 	if (m.w > VECTOR_ATLAS_SIZE || m.h > VECTOR_ATLAS_SIZE)
 		return false;
 
@@ -317,6 +368,23 @@ bool Vector_Mask(int shape, float sx, float sy, VectorMask* mask)
 						row[i * 4] = row[i * 4 + 1] = row[i * 4 + 2] = row[i * 4 + 3] = c;
 				}
 			}
+		}
+	}
+
+	// where its ink is
+	m.ink[0] = m.ink[1] = 1 << 30;
+	m.ink[2] = m.ink[3] = -(1 << 30);
+	for (int j = 0; j < m.h; j++)
+	{
+		const unsigned char* row = g_atlas + ((size_t)(m.y + j) * VECTOR_ATLAS_SIZE + m.x) * 4;
+		for (int i = 0; i < m.w; i++)
+		{
+			if (!row[i * 4])
+				continue;
+			if (m.left + i < m.ink[0]) m.ink[0] = m.left + i;
+			if (m.top + j < m.ink[1]) m.ink[1] = m.top + j;
+			if (m.left + i + 1 > m.ink[2]) m.ink[2] = m.left + i + 1;
+			if (m.top + j + 1 > m.ink[3]) m.ink[3] = m.top + j + 1;
 		}
 	}
 

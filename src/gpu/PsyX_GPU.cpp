@@ -2801,6 +2801,19 @@ static bool VectorPrimitive(const VERTTYPE* p0, float qw, float qh, int page, in
 	const float top = floorf((p0[1] + ofsY + r) * sy + 0.5f) + mask.top;
 	const float x0 = left / sx - m, x1 = (left + mask.w) / sx - m;
 	const float y0 = top / sy - r, y1 = (top + mask.h) / sy - r;
+	{
+		// how far that is from the primitive's own corner, and how far the ink reaches past the
+		// primitive's rectangle
+		const float cx = (left - mask.left) / sx - m - (p0[0] + ofsX), cy = (top - mask.top) / sy - r - (p0[1] + ofsY);
+		const float inkL = mask.ink[0] / sx, inkT = mask.ink[1] / sy;
+		const float inkR = mask.ink[2] / sx - qw, inkB = mask.ink[3] / sy - qh;
+		float past = 0.0f;
+		if (-inkL > past) past = -inkL;
+		if (-inkT > past) past = -inkT;
+		if (inkR > past) past = inkR;
+		if (inkB > past) past = inkB;
+		Vector_Placed(fmaxf(fabsf(cx), fabsf(cy)), past);
+	}
 
 	GrVertex* vertex = &g_vertexBuffer[g_vertexIndex];
 	memset(vertex, 0, sizeof(GrVertex) * 4);

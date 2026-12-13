@@ -381,7 +381,10 @@ extern unsigned int PsyX_Sharp2DCount(void);
    PsyX_Vector_Counts: since the start, the primitives drawn as shapes, and those of a page with
    maps that had none (missed), which PsyX_Vector_Missed lists while on, up to 1024 different ones
    since the last clear: the i-th's texels and how many times (0 past the last).
-   PsyX_Vector_Mapped: the shape of those texels, or -1 without a map */
+   PsyX_Vector_Mapped: the shape of those texels, or -1 without a map.
+   PsyX_Vector_Placed: since the start, the furthest a shape was drawn from its primitive's corner
+   (the way to the screen's nearest pixel), and the furthest a shape's ink reached past its
+   primitive's rectangle (a pen at the rectangle's edge), both in the console's pixels */
 #define PSYX_VECTOR_LINE	0	/* a line from x0, y0 to x1, y1, drawn with the shape's round pen */
 #define PSYX_VECTOR_BOX		1	/* the rectangle between x0, y0 and x1, y1, filled, its sides at whole pixels */
 #define PSYX_VECTOR_CUT		2	/* a line as PSYX_VECTOR_LINE's, taken out of the shape's boxes and lines */
@@ -399,6 +402,7 @@ extern void PsyX_Vector_Map(int page, int u, int v, int w, int h, int shape, int
 extern void PsyX_Vector_Counts(unsigned int* drawn, unsigned int* missed);
 extern int PsyX_Vector_Missed(int i, int* page, int* u, int* v, int* w, int* h, unsigned int* count);
 extern int PsyX_Vector_Mapped(int page, int u, int v, int w, int h);
+extern void PsyX_Vector_Placed(float* off, float* past);
 
 /* The drawing environments' fills of their clip area with the background colour drawn since the start
    (SetDrawEnv with isbg: the TILE after the mask setting in a DR_ENV, as the console's libgpu builds it;

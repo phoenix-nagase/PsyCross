@@ -14,6 +14,7 @@ typedef struct
 {
 	int x, y, w, h;
 	int left, top;
+	int ink[4];	// the pixels with any share: the first and one past the last, across and down, from the corner
 } VectorMask;
 
 // The atlas's side, in texels
@@ -38,5 +39,9 @@ void Vector_Upload(void);
 
 // One more primitive drawn as its shape
 void Vector_Drawn(void);
+
+// A shape drawn: how far from its primitive's corner (to the screen's nearest pixel), and how far
+// its mask reaches past the primitive's rectangle, both in the console's pixels (PsyX_Vector_Placed)
+void Vector_Placed(float off, float past);
 
 #endif
