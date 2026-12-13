@@ -225,7 +225,8 @@ TextureID Vector_Texture(void)
 }
 
 // The GL context lost: the atlas's texture forgotten (deleted before anything is made in the new
-// context, which ignores the name), made again in the new one with every row to upload
+// context, which ignores the name), made again in the new one with every row to upload from the
+// CPU's copy (g_atlas): every mask drawn so far, at the place the masks' table gives it
 void Vector_ContextLost(void)
 {
 	if (g_atlasMade && g_atlasTexture)
@@ -240,7 +241,6 @@ void Vector_ContextMade(void)
 	g_atlasTexture = (TextureID)PsyX_CreateRGBATexture(VECTOR_ATLAS_SIZE, VECTOR_ATLAS_SIZE);
 	g_dirty0 = 0;
 	g_dirty1 = VECTOR_ATLAS_SIZE;
-	g_atlasFilled = false;
 }
 
 void Vector_Upload(void)
