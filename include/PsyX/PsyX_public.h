@@ -153,6 +153,12 @@ extern void PsyX_Subpixel_Enable(int on);
    shape of such vertices as it widens one of whole pixels) */
 extern void PsyX_Subpixel_Place(short sx, short sy, float x, float y);
 
+/* The same for a vertex the game placed itself whose (x, y) is already where a wide view needs it (a
+   sky's band drawn on along its own slope to the margins): drawn there as the 3D scene's are, not
+   moved out by the margins (which, moving a turned shape's corners straight across, turns its edges)
+   nor kept to the display (PsyX_SetWideKeep2D) */
+extern void PsyX_Subpixel_PlaceWide(short sx, short sy, float x, float y);
+
 /* A translation to the sub-pixel for the GTE's projections that follow, in its translation's units
    (TRX, TRY, TRZ): the vertices' sub-pixel places are projected with it, the whole pixels the game
    reads with the GTE's own. For a game that works its translation out from a place it rounds (a

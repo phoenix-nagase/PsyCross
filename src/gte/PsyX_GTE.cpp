@@ -404,7 +404,7 @@ typedef struct
 } SubpixelEntry;
 
 // the same depth, as a vertex projected again; a vertex placed flat on the screen (PsyX_Subpixel_Place)
-// has none, -1, the same as another's
+// has none, -1 (-2 placed for a wide view, PsyX_Subpixel_PlaceWide), the same as another's
 static inline int SubpixelSameDepth(float a, float b)
 {
 	if (a < 0.0f || b < 0.0f)
@@ -561,6 +561,12 @@ extern "C" void PsyX_Subpixel_Place(short sx, short sy, float x, float y)
 	Subpixel_Store(sx, sy, x, y, -1.0f, Trace_NextVertex());
 }
 
+// depth -2: flat, and placed for a wide view (PsyX_GPU.cpp's choice of a candidate)
+extern "C" void PsyX_Subpixel_PlaceWide(short sx, short sy, float x, float y)
+{
+	Subpixel_Store(sx, sy, x, y, -2.0f, Trace_NextVertex());
+}
+
 extern "C" void PsyX_Subpixel_Counts(unsigned int* exact, unsigned int* total)
 {
 	*exact = g_subpixelExact;
@@ -589,6 +595,14 @@ extern "C" void PsyX_GTE_SetPreciseVertex(void (*place)(const short v[3], double
 }
 
 extern "C" void PsyX_Subpixel_Place(short sx, short sy, float x, float y)
+{
+	(void)sx;
+	(void)sy;
+	(void)x;
+	(void)y;
+}
+
+extern "C" void PsyX_Subpixel_PlaceWide(short sx, short sy, float x, float y)
 {
 	(void)sx;
 	(void)sy;

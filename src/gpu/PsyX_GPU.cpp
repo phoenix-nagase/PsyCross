@@ -1062,13 +1062,16 @@ static void PolygonResolve(GrVertex* vertex, int count, float ofsX, float ofsY)
 		vertex[i].x = c->x + ofsX;
 		vertex[i].y = c->y + ofsY;
 		// projected: in the 3D scene (WidenEdges), its depth for the texture's perspective; a vertex
-		// placed flat on the screen (PsyX_Subpixel_Place, depth -1) has neither
+		// placed flat on the screen (PsyX_Subpixel_Place, depth -1) has neither, one placed flat for a
+		// wide view (PsyX_Subpixel_PlaceWide, -2) the first
 		if (c->z >= 0.0f)
 		{
 			vertex[i]._p0 = 1;
 			if (g_subpixelPerspective)
 				vertex[i].w = c->z;
 		}
+		else if (c->z < -1.5f)
+			vertex[i]._p0 = 1;
 		g_subpixelIds[i] = c->id;
 	}
 }
