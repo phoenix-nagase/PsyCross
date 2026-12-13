@@ -1451,9 +1451,12 @@ static int GR_FillMargin(int w)
 	if (w <= 0 || g_windowHeight <= 0)
 		return 0;
 
-	const float wide = (float)w * ((float)g_windowWidth / (float)g_windowHeight) * 0.75f;
-	const int margin = (int)ceilf((wide - (float)w) * 0.5f);
-	return margin < 0 ? 0 : margin;
+	// in whole numbers: the width at 4:3 is w * width * 3 / (height * 4), and in floats a window of
+	// exactly 4:3 came out a hair wider where the compiler fuses the multiplications (GCC on arm64), a
+	// column of margin on each side
+	const long long excess = (long long)w * g_windowWidth * 3 - (long long)w * g_windowHeight * 4;
+	const long long per = (long long)g_windowHeight * 4 * 2;
+	return excess <= 0 ? 0 : (int)((excess + per - 1) / per);
 }
 
 // The rows that fill a window taller than 4:3 above and below a display of height h, its width filling the
@@ -1463,9 +1466,10 @@ static int GR_FillRows(int h)
 	if (h <= 0 || g_windowWidth <= 0)
 		return 0;
 
-	const float tall = (float)h * ((float)g_windowHeight / (float)g_windowWidth) * (4.0f / 3.0f);
-	const int rows = (int)ceilf((tall - (float)h) * 0.5f);
-	return rows < 0 ? 0 : rows;
+	// the height at 4:3 is h * height * 4 / (width * 3), in whole numbers as GR_FillMargin's
+	const long long excess = (long long)h * g_windowHeight * 4 - (long long)h * g_windowWidth * 3;
+	const long long per = (long long)g_windowWidth * 3 * 2;
+	return excess <= 0 ? 0 : (int)((excess + per - 1) / per);
 }
 
 // The columns a wide view adds on each side of the display: as many as fill the window's width at the
