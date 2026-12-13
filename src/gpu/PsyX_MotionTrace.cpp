@@ -32,6 +32,7 @@
 #include "PsyX_MotionTrace.h"
 #include "PsyX/PsyX_public.h"
 
+#include <cmath>
 #include <stdio.h>
 #include <string.h>
 #include <string>
@@ -276,28 +277,127 @@ void Trace_End(P_TAG* tag)
 static TracePrim g_traceLast;
 static int g_traceLastSet = 0;
 
+// A polygon's line written by hand, as snprintf would ("%d", "%x", "%0Nx", "%.2f"): snprintf's
+// conversions, nine or so a polygon and most of them of floats, took the trace 0.58 µs a vertex on an
+// M1 (13 ms of a frame of 22,000 with distance=farther), more with MSVC's C library
+static char* TraceDecimal(char* o, long long v)
+{
+	char digits[24];
+	int n = 0;
+	unsigned long long u = v < 0 ? 0ULL - (unsigned long long)v : (unsigned long long)v;
+	if (v < 0)
+		*o++ = '-';
+	do
+	{
+		digits[n++] = (char)('0' + u % 10);
+		u /= 10;
+	} while (u);
+	while (n)
+		*o++ = digits[--n];
+	return o;
+}
+
+static char* TraceHex(char* o, unsigned int v, int width)
+{
+	static const char hex[] = "0123456789abcdef";
+	char digits[8];
+	int n = 0;
+	do
+	{
+		digits[n++] = hex[v & 15];
+		v >>= 4;
+	} while (v);
+	while (n < width)
+		digits[n++] = '0';
+	while (n)
+		*o++ = digits[--n];
+	return o;
+}
+
+// "%.2f": a float times 100 is exact in a double (24 bits of the float's and 7 of the 100's), so
+// rounded here as the C library rounds the exact value, a half to the even hundredth
+static char* TraceFixed2(char* o, float f)
+{
+	const double v = (double)f;
+	if (!(v > -1e15 && v < 1e15))
+	{
+		// none drawn so far out: kept to 20 characters, the line's room for it
+		char t[64];
+		const int n = snprintf(t, sizeof(t), "%.2f", v);
+		const int k = n < 0 ? 0 : n < 20 ? n : 20;
+		memcpy(o, t, (size_t)k);
+		return o + k;
+	}
+	if (std::signbit(v))
+		*o++ = '-';
+	const double a = std::fabs(v) * 100.0;
+	long long h = (long long)a;
+	const double part = a - (double)h;
+	if (part > 0.5 || (part == 0.5 && (h & 1)))
+		h++;
+	o = TraceDecimal(o, h / 100);
+	*o++ = '.';
+	*o++ = (char)('0' + h / 10 % 10);
+	*o++ = (char)('0' + h % 10);
+	return o;
+}
+
 void Trace_WritePrim(const TracePrim& p)
 {
+	// "P list code texture persp corners", each corner's "x y group:object:vertex" (or "x y -"), and
+	// with the texture's places "page clut" and each corner's "u v w"
 	char line[512];
-	int n = snprintf(line, sizeof(line), "P %d %02x %08x %d %d", p.list, p.code, p.texture, p.persp, p.corners);
-	for (int i = 0; i < p.corners && n < (int)sizeof(line) - 64; i++)
+	char* o = line;
+	char* const room = line + sizeof(line) - 64;
+	*o++ = 'P';
+	*o++ = ' ';
+	o = TraceDecimal(o, p.list);
+	*o++ = ' ';
+	o = TraceHex(o, (unsigned int)p.code, 2);
+	*o++ = ' ';
+	o = TraceHex(o, (unsigned int)p.texture, 8);
+	*o++ = ' ';
+	o = TraceDecimal(o, p.persp);
+	*o++ = ' ';
+	o = TraceDecimal(o, p.corners);
+	for (int i = 0; i < p.corners && o < room; i++)
 	{
 		const unsigned long long id = p.id[i];
+		*o++ = ' ';
+		o = TraceFixed2(o, p.x[i]);
+		*o++ = ' ';
+		o = TraceFixed2(o, p.y[i]);
+		*o++ = ' ';
 		if (id)
-			n += snprintf(line + n, sizeof(line) - n, " %.2f %.2f %x:%x:%x", p.x[i], p.y[i],
-				(unsigned int)(id >> 48), (unsigned int)(id >> 16), (unsigned int)(id & 0xFFFF));
+		{
+			o = TraceHex(o, (unsigned int)(id >> 48), 0);
+			*o++ = ':';
+			o = TraceHex(o, (unsigned int)(id >> 16), 0);
+			*o++ = ':';
+			o = TraceHex(o, (unsigned int)(id & 0xFFFF), 0);
+		}
 		else
-			n += snprintf(line + n, sizeof(line) - n, " %.2f %.2f -", p.x[i], p.y[i]);
+			*o++ = '-';
 	}
 	// the texture's places, when each corner has one
-	if (p.texcoords && n < (int)sizeof(line) - 128)
+	if (p.texcoords && o < line + sizeof(line) - 128)
 	{
-		n += snprintf(line + n, sizeof(line) - n, " %04x %04x", p.page, p.clut);
-		for (int i = 0; i < p.corners && n < (int)sizeof(line) - 32; i++)
-			n += snprintf(line + n, sizeof(line) - n, " %d %d %.2f", p.u[i], p.v[i], p.w[i]);
+		*o++ = ' ';
+		o = TraceHex(o, (unsigned int)p.page, 4);
+		*o++ = ' ';
+		o = TraceHex(o, (unsigned int)p.clut, 4);
+		for (int i = 0; i < p.corners && o < line + sizeof(line) - 32; i++)
+		{
+			*o++ = ' ';
+			o = TraceDecimal(o, p.u[i]);
+			*o++ = ' ';
+			o = TraceDecimal(o, p.v[i]);
+			*o++ = ' ';
+			o = TraceFixed2(o, p.w[i]);
+		}
 	}
-	g_traceScene += line;
-	g_traceScene += "\n";
+	*o++ = '\n';
+	g_traceScene.append(line, (size_t)(o - line));
 }
 
 void Trace_EndPolygon(int code, unsigned int texture)
