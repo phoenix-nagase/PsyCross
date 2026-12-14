@@ -597,7 +597,6 @@ PSXGPU_Shader g_gpu_shader_4;
 PSXGPU_Shader g_gpu_shader_8;
 PSXGPU_Shader g_gpu_shader_16;
 PSXGPU_Shader g_gpu_shader_32_rgba;
-PSXGPU_Shader g_gpu_shader_vector;
 
 #if USE_OPENGL
 
@@ -1083,23 +1082,6 @@ const char* gpu_shader_32_rgba =
 	GPU_MESH_DEPTH\
 	"	}\n";
 
-// A vector shape's mask (PsyX_Vector.h): the texel at the vertex's a_rect (its place across in x and
-// 256 times z, down in y and w) is the pixel's share of the shape, drawn in the vertex's colour as a
-// sharp 2D texel is: by its share where it is not see-through or averaged (half of it), times its
-// share where it is added or subtracted
-const char* gpu_shader_vector =
-	"	uniform sampler2D s_texture;\n"\
-	"	uniform vec2 texelSize;\n"\
-	"	uniform float blendKind;\n"\
-	"	void main() {\n"\
-	"		vec2 tc = (v_rect.xy + v_rect.zw * 256.0) * texelSize;\n"\
-	"		float share = texture2D(s_texture, tc).r;\n"\
-	"		if (share <= 0.0) { discard; }\n"\
-	"		if (blendKind > 2.5) fragColor = vec4(v_color.rgb * share, share);\n"\
-	"		else if (blendKind > 1.5) fragColor = vec4(v_color.rgb, 0.5 * share);\n"\
-	"		else fragColor = vec4(v_color.rgb, share);\n"\
-	"	}\n";
-
 #if USE_PGXP
 #	define GTE_PERSPECTIVE_CORRECTION \
 		"	mat4 ofsMat = mat4(\n"\
@@ -1421,14 +1403,6 @@ void PsyX_UpdateRGBATexture(unsigned int texture, int width, int height, const u
 {
 	glBindTexture(GL_TEXTURE_2D, texture);
 	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
-}
-
-// Rows of an RGBA texture written: `rows` of them from y, each `width` texels
-void GR_UpdateRGBATextureRows(TextureID texture, int width, int y, int rows, const unsigned char* rgba)
-{
-	glBindTexture(GL_TEXTURE_2D, texture);
-	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, width, rows, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
 	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
 }
 
@@ -2290,7 +2264,6 @@ void GR_InitialisePSXShaders()
 	GR_CompilePSXShader(&g_gpu_shader_8, gpu_shader_8);
 	GR_CompilePSXShader(&g_gpu_shader_16, gpu_shader_16);
 	GR_CompilePSXShader(&g_gpu_shader_32_rgba, gpu_shader_32_rgba);
-	GR_CompilePSXShader(&g_gpu_shader_vector, gpu_shader_vector);
 }
 
 void GR_InitRG8LUT()
@@ -2646,18 +2619,6 @@ void GR_SetTexture(TextureID texture, TexFormat texFormat)
 		lutLoc = -1;
 		u_texelSizeLoc = g_gpu_shader_32_rgba.texelSizeLoc;
 		rgbaFilterLoc = glGetUniformLocation(g_gpu_shader_32_rgba.shader, "rgbaFilter");
-		break;
-	case TF_VECTOR:
-		GR_SetShader(g_gpu_shader_vector.shader);
-		g_curPsxShader = &g_gpu_shader_vector;
-		bilinearFilterLoc = -1;
-		u_projectionLoc = g_gpu_shader_vector.projectionLoc;
-		meshNearLoc = g_gpu_shader_vector.meshNearLoc;
-		ditherLoc = -1;
-		u_projection3DLoc = g_gpu_shader_vector.projection3DLoc;
-		texLoc = g_gpu_shader_vector.texLoc;
-		lutLoc = -1;
-		u_texelSizeLoc = g_gpu_shader_vector.texelSizeLoc;
 		break;
 	}
 
@@ -4353,7 +4314,7 @@ void GR_PopDebugLabel()
 // names are forgotten (deleted as a shutdown deletes them, before anything is made: the new context,
 // which never made them, ignores them), every one made again, VRAM uploaded again from the CPU's copy
 // (the frames the GPU stored in it and the CPU did not fetch are gone: the game draws its next frame
-// anew), the custom textures' and the vector shapes' masks made again, and the host told before and
+// anew), the custom textures made again, and the host told before and
 // after (PsyX_SetContextHook) to do the same with its own
 static void (*g_contextHook)(int made) = NULL;
 static unsigned int g_contextsMade = 0;
@@ -4368,8 +4329,6 @@ extern "C" unsigned int PsyX_ContextsMade(void)
 	return g_contextsMade;
 }
 
-void Vector_ContextLost(void);
-void Vector_ContextMade(void);
 static void GR_FrameTimesContext(int made);
 
 void GR_ContextRestore()
@@ -4404,9 +4363,7 @@ void GR_ContextRestore()
 	memset(&g_gpu_shader_8, 0, sizeof(PSXGPU_Shader));
 	memset(&g_gpu_shader_16, 0, sizeof(PSXGPU_Shader));
 	memset(&g_gpu_shader_32_rgba, 0, sizeof(PSXGPU_Shader));
-	memset(&g_gpu_shader_vector, 0, sizeof(PSXGPU_Shader));
 	GR_FrameTimesContext(0);
-	Vector_ContextLost();
 
 	// what PsyCross takes as bound and set: nothing
 	g_whiteTexture = g_fbTexture = g_offscreenRTTexture = (TextureID)-1;
@@ -4432,7 +4389,6 @@ void GR_ContextRestore()
 #endif
 	GR_CreateDeviceObjects();
 	g_vramDirtyAll = true;
-	Vector_ContextMade();
 	GR_FrameTimesContext(1);
 	GR_UpdateSwapIntervalState(g_swapIntervalSet);
 	g_contextsMade++;

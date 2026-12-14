@@ -185,7 +185,6 @@ typedef enum
 	TF_16_BIT,
 
 	TF_32_BIT_RGBA,		// custom texture
-	TF_VECTOR,			// the vector shapes' masks (PsyX_Vector.h): a share a texel, at the vertex's a_rect
 
 	TF_NONE = 0xFFFF	// no texture yet (the first split)
 } TexFormat;

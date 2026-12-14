@@ -9,7 +9,6 @@
 #include "../gte/PsyX_GTE.h"
 #include "PsyX_MotionTrace.h"
 #include "PsyX_Mesh.h"
-#include "PsyX_Vector.h"
 
 #include <assert.h>
 #include <math.h>
@@ -1781,7 +1780,6 @@ void TriangulateQuad()
 // its polygon and clears them after): its depth test, and its pixels drawn by the fragment's share
 static int g_splitDepth = 0;
 static bool g_splitCoverage = false;
-static bool g_splitVector = false;		// a vector shape's (VectorPrimitive): drawn from the shapes' masks
 static unsigned int g_splitShade = 0;	// shaded per pixel (PsyX_Mesh_Normals, PsyX_Mesh_Fog): the shade
 // The depths are to be cleared before the first depth-tested split drawn: a table has been parsed since
 static bool g_meshDepthFresh = false;
@@ -1800,11 +1798,6 @@ static void AddSplit(bool semiTrans, bool textured)
 		// override texture format, zero tpage
 		texFormat = TF_32_BIT_RGBA;
 		textureId = overrideTexture;
-	}
-	if (g_splitVector)
-	{
-		texFormat = TF_VECTOR;
-		textureId = Vector_Texture();
 	}
 
 	// FIXME: compare drawing environment too?
@@ -1908,8 +1901,6 @@ void DrawSplit(const GPUDrawSplit& split)
 
 	if (split.texFormat == TF_32_BIT_RGBA)
 		GR_SetOverrideTextureSize(split.drawenv.tw.w, split.drawenv.tw.h);
-	else if (split.texFormat == TF_VECTOR)
-		GR_SetOverrideTextureSize(VECTOR_ATLAS_SIZE, VECTOR_ATLAS_SIZE);
 
 	const bool drawOnScreen = split.areaAnchored || DrawEnvOnScreen(split.drawenv, split.dispenv);
 	GR_SetupClipMode(&split.drawenv.clip, split.areaPartX, split.areaPartY, drawOnScreen, split.kept);
@@ -1958,10 +1949,14 @@ extern "C" unsigned int PsyX_Sharp2DCount(void)
 	return g_sharp2DDrawn;
 }
 
-// 2D pictures filtered (PsyX_SetPictureFilter): the vertices' code for a 2D primitive of w by h texels
-// (6 blended, 7 doubled), or 0: not a picture, or no filter
+// 2D pictures filtered (PsyX_SetPictureFilter), and the narrower 2D primitives, text (PsyX_SetTextFilter):
+// the vertices' code for a 2D primitive of w by h texels (6 blended, 7 doubled), with FILTER_TEXT for
+// text, or 0: no filter for it
 static int g_pictureFilter = 0;
+static int g_textFilter = 0;
 static unsigned int g_picturesDrawn = 0;
+static unsigned int g_textDrawn = 0;
+#define FILTER_TEXT 0x100
 extern int g_rgbaFilter;	// PsyX_render.cpp
 static unsigned int g_rgbaFiltered = 0;
 
@@ -1975,16 +1970,29 @@ extern "C" unsigned int PsyX_PictureFilterCount(void)
 	return g_picturesDrawn;
 }
 
+extern "C" void PsyX_SetTextFilter(int mode)
+{
+	g_textFilter = mode == PSYX_PICTURE_SMOOTH || mode == PSYX_PICTURE_SCALE2X ? mode : 0;
+}
+
+extern "C" unsigned int PsyX_TextFilterCount(void)
+{
+	return g_textDrawn;
+}
+
 extern "C" unsigned int PsyX_RGBAFilterCount(void)
 {
 	return g_rgbaFiltered;
 }
 
+// a picture is 16 texels or more both across and down; anything narrower is text
 static int PictureCode(int w, int h)
 {
-	if (!g_pictureFilter || w < 16 || h < 16 || !GR_Sharp2DAvailable() || overrideTexture != 0 || !ActiveAreaOnScreen())
+	const bool picture = w >= 16 && h >= 16;
+	const int mode = picture ? g_pictureFilter : g_textFilter;
+	if (!mode || w <= 0 || h <= 0 || !GR_Sharp2DAvailable() || overrideTexture != 0 || !ActiveAreaOnScreen())
 		return 0;
-	return g_pictureFilter == PSYX_PICTURE_SMOOTH ? 6 : 7;
+	return (mode == PSYX_PICTURE_SMOOTH ? 6 : 7) | (picture ? 0 : FILTER_TEXT);
 }
 
 static bool SharpActive()
@@ -1996,7 +2004,7 @@ static bool SharpActive()
 static bool SharpQuad(const VERTTYPE* p0, const VERTTYPE* p1, const VERTTYPE* p2, const VERTTYPE* p3,
 	const unsigned char* uv0, const unsigned char* uv1, const unsigned char* uv2, const unsigned char* uv3)
 {
-	if (!SharpActive() && !PictureCode(256, 256))
+	if (!SharpActive() && !PictureCode(256, 256) && !PictureCode(1, 1))
 		return false;
 	// the screen's: 0 and 1 a row, or 0 and 1 a column
 	const bool rows = p0[1] == p1[1] && p2[1] == p3[1] && p0[0] == p2[0] && p1[0] == p3[0];
@@ -2009,16 +2017,18 @@ static bool SharpQuad(const VERTTYPE* p0, const VERTTYPE* p1, const VERTTYPE* p2
 }
 
 // Marks the four vertices of a primitive made (before TriangulateQuad) as a sharp 2D one's, its texels
-// u0 to u1 and v0 to v1, the last included
+// u0 to u1 and v0 to v1, the last included; or a filtered one's (PictureCode's code)
 static void MarkSharp(GrVertex* vertex, int u0, int v0, int u1, int v1, int code = 5)
 {
 	if (code == 5)
 		g_sharp2DDrawn++;
+	else if (code & FILTER_TEXT)
+		g_textDrawn++;
 	else
 		g_picturesDrawn++;
 	for (int i = 0; i < 4; i++)
 	{
-		vertex[i]._p1 = (char)code;
+		vertex[i]._p1 = (char)(code & 0xFF);
 		vertex[i].fu0 = (unsigned char)u0;
 		vertex[i].fv0 = (unsigned char)v0;
 		vertex[i].fu1 = (unsigned char)u1;
@@ -2043,7 +2053,7 @@ static void MarkSharpQuad(GrVertex* vertex, bool picture = false)
 	}
 	if (u1 > u0) u1--;
 	if (v1 > v0) v1--;
-	// a picture (PsyX_SetPictureFilter) by its texels' size
+	// a picture or text (PsyX_SetPictureFilter, PsyX_SetTextFilter) by its texels' size
 	const int code = picture ? PictureCode(u1 - u0 + 1, v1 - v0 + 1) : 0;
 	if (!code && !SharpActive())
 		return;
@@ -2141,7 +2151,6 @@ void DrawAllSplits()
 		Between_BatchHook();
 
 	FetchSampled(g_vertexBuffer, g_splits + 1, g_splitIndex);
-	Vector_Upload();
 	// the far ground's averaged copies found since the last table made, from VRAM as it is now
 	double t = GR_CostNow();
 	GR_FarPrepare();
@@ -2533,9 +2542,6 @@ static int ProcessGouraudLines(P_TAG* polyTag)
 	return 0;
 }
 
-static bool VectorPrimitive(const VERTTYPE* p0, float qw, float qh, int page, int u, int v, int tw, int th, int clut,
-	const unsigned char* rgb, bool shadeTexOn, bool semiTrans);
-
 static int ProcessFlatPoly(P_TAG* polyTag)
 {
 #if USE_PGXP && USE_EXTENDED_PRIM_POINTERS
@@ -2620,24 +2626,6 @@ static int ProcessFlatPoly(P_TAG* polyTag)
 	{
 		POLY_FT4* poly = (POLY_FT4*)polyTag;
 		activeDrawEnv.tpage = poly->tpage;
-
-		// an upright quad of an upright rectangle of its texture, not mirrored: a vector shape's, if those
-		// texels have one (its far corners at the last texels, or past them)
-		if (g_vector2D && poly->y0 == poly->y1 && poly->y2 == poly->y3 && poly->x0 == poly->x2 && poly->x1 == poly->x3 &&
-			poly->x1 > poly->x0 && poly->y2 > poly->y0 &&
-			poly->v0 == poly->v1 && poly->v2 == poly->v3 && poly->u0 == poly->u2 && poly->u1 == poly->u3 &&
-			poly->u1 > poly->u0 && poly->v2 > poly->v0)
-		{
-			const float qw = (float)(poly->x1 - poly->x0), qh = (float)(poly->y2 - poly->y0);
-			const int tw = poly->u1 - poly->u0, th = poly->v2 - poly->v0;
-			if (PsyX_Vector_Mapped(poly->tpage & 31, poly->u0, poly->v0, tw + 1, th + 1) >= 0)
-			{
-				if (VectorPrimitive(&poly->x0, qw, qh, poly->tpage, poly->u0, poly->v0, tw + 1, th + 1, poly->clut, &poly->r0, shadeTexOn, semiTrans))
-					return 9;
-			}
-			else if (VectorPrimitive(&poly->x0, qw, qh, poly->tpage, poly->u0, poly->v0, tw, th, poly->clut, &poly->r0, shadeTexOn, semiTrans))
-				return 9;
-		}
 
 		const bool sharp = SharpQuad(&poly->x0, &poly->x1, &poly->x2, &poly->x3, &poly->u0, &poly->u1, &poly->u2, &poly->u3);
 		g_splitCoverage = sharp && !semiTrans;
@@ -2780,120 +2768,9 @@ static int ProcessGouraudPoly(P_TAG* polyTag)
 // A textured rectangle (SPRT, SPRT_8, SPRT_16): the console's texture coordinates are bytes, so a
 // rectangle reaching past the texture page's edge (u + w or v + h past 256) wraps to its other side,
 // texels 0 on; drawn here as one rectangle for each piece of the page it reads
-// A textured rectangle or upright quad drawn as the vector shape given for its texels (PsyX_Vector_Map):
-// at p0, qw by qh of the console's pixels, the tw by th texels at u, v of the texture page, in the colour
-// of the palette's entry the map names times the primitive's own (rgb, unless raw), see-through as the
-// primitive and that entry are. The shape's mask (Vector_Mask) is drawn texel for pixel, its place the
-// primitive's to the nearest whole pixel of the screen. False without a shape for them: drawn as it is
-static unsigned int g_vectorKey = 0;	// the shape primitive just made, for Between_Prim's key
-
-static bool VectorPrimitive(const VERTTYPE* p0, float qw, float qh, int page, int u, int v, int tw, int th, int clut,
-	const unsigned char* rgb, bool shadeTexOn, bool semiTrans)
-{
-	if (!g_vector2D || overrideTexture != 0 || !ActiveAreaOnScreen() || tw <= 0 || th <= 0)
-		return false;
-	int ink = 0;
-	const int shape = Vector_Find(page & 31, u, v, tw, th, &ink);
-	if (!shape)
-		return false;
-
-	g_vectorKey = (unsigned int)(page & 31) << 24 ^ (unsigned int)u << 16 ^ (unsigned int)v << 8 ^ (unsigned int)tw ^ (unsigned int)th << 12 ^ 0x80000000u;
-	Vector_Drawn();
-
-	// the colour: the palette's entry (none drawn where it is zero, as its texels are not)
-	unsigned short c = 0x7FFF;
-	if (ink >= 0)
-		GR_ReadVRAM(&c, GET_CLUT_X(clut) + ink, GET_CLUT_Y(clut), 1, 1);
-	if (c == 0)
-		return true;
-	unsigned char col[3] = {
-		(unsigned char)(((c & 31) * 255 + 15) / 31),
-		(unsigned char)(((c >> 5 & 31) * 255 + 15) / 31),
-		(unsigned char)(((c >> 10 & 31) * 255 + 15) / 31) };
-	if (shadeTexOn)
-	{
-		for (int i = 0; i < 3; i++)
-		{
-			const int m = col[i] * rgb[i] / 128;
-			col[i] = (unsigned char)(m > 255 ? 255 : m);
-		}
-	}
-	const bool semi = semiTrans && (c & 0x8000);
-
-	const float sx = 1.0f / GR_ScreenPixel(0), sy = 1.0f / GR_ScreenPixel(1);
-	VectorMask mask;
-	if (!Vector_Mask(shape, sx * qw / tw, sy * qh / th, &mask))
-		return false;
-
-	g_splitVector = true;
-	g_splitCoverage = !semi;
-	AddSplit(semi, false);
-	g_splitVector = false;
-	g_splitCoverage = false;
-
-	float ofsX, ofsY;
-	DrawEnvOffset(ofsX, ofsY);
-	const int m = GR_WideMargin(), r = GR_TallMargin();
-	// the rectangle's corner at the screen's nearest pixel, and the mask's from it
-	const float left = floorf((p0[0] + ofsX + m) * sx + 0.5f) + mask.left;
-	const float top = floorf((p0[1] + ofsY + r) * sy + 0.5f) + mask.top;
-	const float x0 = left / sx - m, x1 = (left + mask.w) / sx - m;
-	const float y0 = top / sy - r, y1 = (top + mask.h) / sy - r;
-	{
-		// how far that is from the primitive's own corner, and how far the ink reaches past the
-		// primitive's rectangle
-		const float cx = (left - mask.left) / sx - m - (p0[0] + ofsX), cy = (top - mask.top) / sy - r - (p0[1] + ofsY);
-		const float inkL = mask.ink[0] / sx, inkT = mask.ink[1] / sy;
-		const float inkR = mask.ink[2] / sx - qw, inkB = mask.ink[3] / sy - qh;
-		float past = 0.0f;
-		if (-inkL > past) past = -inkL;
-		if (-inkT > past) past = -inkT;
-		if (inkR > past) past = inkR;
-		if (inkB > past) past = inkB;
-		Vector_Placed(fmaxf(fabsf(cx), fabsf(cy)), past);
-	}
-
-	GrVertex* vertex = &g_vertexBuffer[g_vertexIndex];
-	memset(vertex, 0, sizeof(GrVertex) * 4);
-	// the trace's line: the primitive's corner as drawn, and its texels, as a sprite's
-	{
-		GrVertex corner;
-		memset(&corner, 0, sizeof(corner));
-		corner.x = (left - mask.left) / sx - m;
-		corner.y = (top - mask.top) / sy - r;
-		corner.u = (unsigned char)u;
-		corner.v = (unsigned char)v;
-		corner.page = (float)page;
-		corner.clut = (float)clut;
-		Trace_Corners(&corner, NULL, 1);
-		Trace_Texcoords(&corner, 1);
-	}
-	const float xs[4] = { x0, x0, x1, x1 }, ys[4] = { y0, y1, y1, y0 };
-	const int us[4] = { mask.x, mask.x, mask.x + mask.w, mask.x + mask.w };
-	const int vs[4] = { mask.y, mask.y + mask.h, mask.y + mask.h, mask.y };
-	for (int i = 0; i < 4; i++)
-	{
-		vertex[i].x = xs[i];
-		vertex[i].y = ys[i];
-		vertex[i].bright = 1;
-		vertex[i].r = col[0];
-		vertex[i].g = col[1];
-		vertex[i].b = col[2];
-		vertex[i].a = 255;
-		vertex[i].fu0 = (unsigned char)(us[i] & 255);
-		vertex[i].fv0 = (unsigned char)(vs[i] & 255);
-		vertex[i].fu1 = (unsigned char)(us[i] >> 8);
-		vertex[i].fv1 = (unsigned char)(vs[i] >> 8);
-	}
-	KeepSplit(vertex, 4);
-	TriangulateQuad();
-	g_vertexIndex += 6;
-	return true;
-}
-
 static void MakeSprite(VERTTYPE* p0, unsigned char* uv, short clut, int w, int h, bool shadeTexOn, unsigned char* rgb, ushort gteIndex, bool sharp)
 {
-	// a picture's filter in the place of the sharp texels
+	// a picture's or text's filter in the place of the sharp texels
 	const int picture = sharp ? PictureCode(w, h) : 0;
 	for (int dy = 0; dy < h;)
 	{
@@ -2966,9 +2843,6 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 	{
 		SPRT* poly = (SPRT*)polyTag;
 
-		if (VectorPrimitive(&poly->x0, poly->w, poly->h, activeDrawEnv.tpage, poly->u0, poly->v0, poly->w, poly->h, poly->clut, &poly->r0, shadeTexOn, semiTrans))
-			return 4;
-
 		const bool sharp = SharpActive() || PictureCode(poly->w, poly->h) != 0;
 		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
@@ -3025,10 +2899,7 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 	{
 		SPRT_8* poly = (SPRT_8*)polyTag;
 
-		if (VectorPrimitive(&poly->x0, 8, 8, activeDrawEnv.tpage, poly->u0, poly->v0, 8, 8, poly->clut, &poly->r0, shadeTexOn, semiTrans))
-			return 3;
-
-		const bool sharp = SharpActive();
+		const bool sharp = SharpActive() || PictureCode(8, 8) != 0;
 		g_splitCoverage = sharp && !semiTrans;
 		AddSplit(semiTrans, true);
 		g_splitCoverage = false;
@@ -3063,9 +2934,6 @@ static int ProcessTileAndSprt(P_TAG* polyTag)
 	case 0x7C:
 	{
 		SPRT_16* poly = (SPRT_16*)polyTag;
-
-		if (VectorPrimitive(&poly->x0, 16, 16, activeDrawEnv.tpage, poly->u0, poly->v0, 16, 16, poly->clut, &poly->r0, shadeTexOn, semiTrans))
-			return 3;
 
 		const bool sharp = SharpActive() || PictureCode(16, 16) != 0;
 		g_splitCoverage = sharp && !semiTrans;
@@ -3873,9 +3741,6 @@ static void Between_Prim(int code, int first)
 	h = BetweenHash(h, (unsigned int)s.batches.size());
 	h = BetweenHash(h, (unsigned int)code);
 	h = BetweenHash(h, (unsigned int)count);
-	// a vector shape's: the texels it stands for, as a sprite's key has them in its vertices
-	h = BetweenHash(h, g_vectorKey);
-	g_vectorKey = 0;
 	float cx = 0.0f, cy = 0.0f;
 	float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
 	unsigned long long place = 0xCBF29CE484222325ull;
