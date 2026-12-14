@@ -594,7 +594,7 @@ extern "C" void PsyX_Packet_Offset(const void* packet, float* dx, float* dy, int
 // the moved set's shift; and g_movedHidden
 // PsyX_SetMarginPackets: the packets a game draws into a wide view's margins on purpose, which
 // PsyX_SetWideKeep2D does not cut (g_marginPacket, for the packet being drawn)
-#define MARGIN_SLOTS 4
+#define MARGIN_SLOTS 8
 static const char* g_marginStart[MARGIN_SLOTS];
 static const char* g_marginEnd[MARGIN_SLOTS];
 static bool g_marginPacket = false;

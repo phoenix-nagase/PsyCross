@@ -228,7 +228,7 @@ extern void PsyX_SetWideKeep2D(int on);
 extern void PsyX_SetMarginFill(unsigned char r, unsigned char g, unsigned char b);
 
 /* With PsyX_SetWideKeep2D: the packets from start to end are what a game draws into the margins on
-   purpose (a pattern that goes on there), which are not cut; one range in each of 4 slots, an empty
+   purpose (a pattern that goes on there), which are not cut; one range in each of 8 slots, an empty
    one (start == end) for none */
 extern void PsyX_SetMarginPackets(int slot, const void* start, const void* end);
 
