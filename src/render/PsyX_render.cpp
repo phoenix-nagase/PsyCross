@@ -3499,7 +3499,7 @@ static void GR_FarReformat()
 		if (f.frame + FAR_KEPT >= g_farFrame)
 			GR_FarPend(l);
 	}
-	eprintinfo("the far ground's copies: %d layers, %d bits a channel\n", g_farLayers, g_farBits);
+	eprintinfo("the far ground's copies made again at %d bits a channel\n", g_farBits);
 }
 #endif
 
