@@ -607,16 +607,18 @@ GLint u_texelSizeLoc;
 // samplePSX(tc) fetches the texel tc lies in. A texel found by floor() is fetched at its middle (+0.5):
 // at its corner, the page's place (v_page_clut, a varying, only 0.00025 of a texel past the corner) is
 // as the GL interpolates it, which on some (Mesa's llvmpipe) falls short and takes the texel before
+// VRAM's bytes, a palette's index or two, are rounded to whole ones as read: a texture read at a GL's lowest
+// precision (GLSL ES's default for textures, 8 bits on some phones) is near them, not on them
 #define GPU_SAMPLE_TEXTURE_4BIT_FUNC\
     "   // returns 16 bit colour\n"\
     "   vec2 samplePSX(vec2 tc) {\n"\
     "       tc = clamp(tc, vec2(0.0), vec2(255.99));\n"\
     "       vec2 uv = (tc * vec2(0.25, 1.0) + v_page_clut.xy) * c_VRAMTexel;\n"\
     "       vec2 comp = VRAM(uv);\n"\
-    "       int index = int(fract(tc.x / 4.0 + 0.0001) * 4.0);\n"\
-    "       float v = _idx2(comp, index / 2) * (255.0 / 16.0);\n"\
-    "       float f = floor(v + 0.001);\n"\
-    "       vec2 c = vec2( (v - f) * 16.0, f );\n"\
+    "       int index = int(mod(floor(tc.x), 4.0));\n"\
+    "       float b = floor(_idx2(comp, index / 2) * 255.0 + 0.5);\n"\
+    "       float f = floor(b / 16.0);\n"\
+    "       vec2 c = vec2( b - f * 16.0, f );\n"\
     "       vec2 clut_pos = v_page_clut.zw;\n"\
     "       clut_pos.x += mix(c[0], c[1], mod(float(index), 2.0)) * c_VRAMTexel.x;\n"\
     "       return VRAM(clut_pos);\n"\
@@ -630,7 +632,7 @@ GLint u_texelSizeLoc;
 	"		vec2 comp = VRAM(uv);\n"\
 	"		vec2 clut_pos = v_page_clut.zw;\n"\
 	"		int index = int(mod(tc.x, 2.0));\n"\
-	"		clut_pos.x += _idx2(comp, index) * 255.0 * c_VRAMTexel.x;\n"\
+	"		clut_pos.x += floor(_idx2(comp, index) * 255.0 + 0.5) * c_VRAMTexel.x;\n"\
 	"		vec2 color_rg = VRAM(clut_pos);\n"\
 	"		return VRAM(clut_pos);\n"\
 	"	}\n"
@@ -936,7 +938,7 @@ GLint u_texelSizeLoc;
 	GPU_SAMPLE_TEXTURE_## bit ##BIT_FUNC\
 	"	uniform sampler2D s_rgLut;\n"\
 	"	const vec2 c_LUTTexel = vec2(1.0 / 256.0, 1.0 / 256.0);\n"\
-	"	vec4 lut(vec2 rg) { return texture2D(s_rgLut, rg - c_LUTTexel * 0.0001); }\n"\
+	"	vec4 lut(vec2 rg) { return texture2D(s_rgLut, (floor(rg * 255.0 + vec2(0.5)) + vec2(0.5)) * c_LUTTexel); }\n"\
 	"	vec4 bilinearTextureSample(vec2 P) {\n"\
 	"		vec2 frac = fract(P);\n"\
 	"		vec2 pixel = floor(P);\n"\
@@ -1202,7 +1204,9 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 	)";
 #elif defined(ES3_SHADERS)
 	// highp ints: a phone's GPU may keep lowp to the 9 bits the language promises it (Mali's, Adreno's);
-	// and the array texture's precision, which GLSL ES gives no default
+	// the array texture's precision, which GLSL ES gives no default; and the textures', which it gives
+	// lowp, as few as 8 bits: VRAM's bytes, read as a palette's index or a colour's, come back whole
+	// (the decodes round them, as they do at any precision)
 	// (#version on the first line, as GLSL ES has it: not after the raw string's newline)
 	const char* GLSL_HEADER_VERT =
 		"#version 300 es\n"
@@ -1216,6 +1220,7 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 		"#version 300 es\n"
 		"precision highp int;\n"
 		"precision highp float;\n"
+		"precision highp sampler2D;\n"
 		"precision highp sampler2DArray;\n"
 		"#define varying     in\n"
 		"#define texture2D   texture\n"
@@ -3278,7 +3283,8 @@ void GR_UpdateVRAM()
 // the game's), before it is next drawn
 #define FAR_SIZE		64
 #define FAR_LEVELS		7		// 64 texels a side to 1
-#define FAR_LAYERS_MOST	1024	// 44 MB of the GPU's: 64 by 64 by 8 bytes (16 bits a channel), a third more for the levels
+#define FAR_LAYERS_MOST	1024	// 44 MB of the GPU's: 64 by 64 by 8 bytes (16 bits a channel), a third more for the
+								// levels; 22 at 8 bits
 #define FAR_HASH		4096	// the slots of the table from a rectangle to its layer: four for each layer
 #define FAR_KEPT		16		// frames a layer drawn is not given to another rectangle: frames between draw a
 								// scene kept from up to a game's step before (8 at 240 a second)
@@ -3308,18 +3314,43 @@ static unsigned int g_farFound, g_farLarger, g_farMissed, g_farMade;	// since th
 static int g_farUploadChecks;
 static unsigned int g_farUploadErrors;	// since the start (PsyX_Mesh_FarStorage)
 
+static int g_farBitsWanted = 16;	// PsyX_SetFarBits
+
 #if FAR_AVAILABLE
 static TextureID g_farTexture;
 static unsigned short* g_farTexels;	// a copy's levels, made on the CPU from its copy of VRAM, uploaded
+static void* g_farConverted;		// a level as uploaded, where the texture's format is not the 16 bits made
+static int g_farBits = 16;			// the texture's bits a channel: 16 or 8 (PsyX_SetFarBits)
 
-// OpenGL ES 3.0 has no 16-bit normalised textures (GL_RGBA16): half floats instead, which it filters, and
-// which keep the 16 bits' steps where they matter, near 0, the share of a texel drawn at a level far down
-// (a fixed eight bits would round 1/4096 to 0 or 1/255). Each level converted as it is uploaded
+// The copies' formats. 16 bits a channel: OpenGL's normalised GL_RGBA16; OpenGL ES 3.0 has none, so half
+// floats, which it filters and which keep the 16 bits' steps where they matter, near 0, the share of a
+// texel drawn at a level far down. 8 bits: GL_RGBA8 on both, the one format every GL stores, filters and
+// uploads alike, in half the memory; a share under 1/510 (a texel drawn of more than 510 under a texel of
+// level 5 or 6, the farthest ground's) is rounded to none, and a small share's colour, divided by it, to
+// fewer steps
+static GLenum GR_FarInternalFormat(int bits)
+{
+	if (bits == 8)
+		return GL_RGBA8;
 #if defined(RENDERER_OGLES)
-#define FAR_INTERNAL_FORMAT		GL_RGBA16F
-#define FAR_TYPE				GL_HALF_FLOAT
-static unsigned short* g_farHalves;
+	return GL_RGBA16F;
+#else
+	return GL_RGBA16;
+#endif
+}
 
+static GLenum GR_FarType(int bits)
+{
+	if (bits == 8)
+		return GL_UNSIGNED_BYTE;
+#if defined(RENDERER_OGLES)
+	return GL_HALF_FLOAT;
+#else
+	return GL_UNSIGNED_SHORT;
+#endif
+}
+
+#if defined(RENDERER_OGLES)
 // a 16-bit normalised value (0 to 65535 for 0 to 1) as the nearest half float
 static unsigned short GR_HalfOfUnorm16(unsigned short v)
 {
@@ -3338,22 +3369,28 @@ static unsigned short GR_HalfOfUnorm16(unsigned short v)
 	}
 	return (unsigned short)((exponent << 10) | mantissa);
 }
-
-static const void* GR_FarLevelData(const unsigned short* level, int n)
-{
-	for (int i = 0; i < n * n * 4; i++)
-		g_farHalves[i] = GR_HalfOfUnorm16(level[i]);
-	return g_farHalves;
-}
-#else
-#define FAR_INTERNAL_FORMAT		GL_RGBA16
-#define FAR_TYPE				GL_UNSIGNED_SHORT
-static const void* GR_FarLevelData(const unsigned short* level, int n)
-{
-	(void)n;
-	return level;
-}
 #endif
+
+// A level of n texels a side as the texture's format has it: 8 bits the nearest (a 16-bit value made of
+// 8 bits, 257 times them, gives them back), half floats on OpenGL ES, else as made
+static const void* GR_FarLevelData(const unsigned short* level, int n)
+{
+	if (g_farBits == 8)
+	{
+		unsigned char* out = (unsigned char*)g_farConverted;
+		for (int i = 0; i < n * n * 4; i++)
+			out[i] = (unsigned char)((level[i] + 128u) / 257u);
+		return out;
+	}
+#if defined(RENDERER_OGLES)
+	unsigned short* out = (unsigned short*)g_farConverted;
+	for (int i = 0; i < n * n * 4; i++)
+		out[i] = GR_HalfOfUnorm16(level[i]);
+	return out;
+#else
+	return level;
+#endif
+}
 
 #ifndef GL_TEXTURE_MAX_ANISOTROPY
 #define GL_TEXTURE_MAX_ANISOTROPY		0x84FE
@@ -3369,20 +3406,100 @@ static const void* GR_FarLevelData(const unsigned short* level, int n)
 // never made): an incomplete texture, black on one GL, on another whatever its memory held (the likely
 // static an Android handheld showed where the ground is farthest). OpenGL 3.3 has no glTexStorage3D
 // (4.2's): each level, as before
-static bool GR_FarStorage(int layers)
+static bool GR_FarStorage(int layers, int bits)
 {
 	while (glGetError() != GL_NO_ERROR)
 		;
 #if defined(RENDERER_OGLES)
-	glTexStorage3D(GL_TEXTURE_2D_ARRAY, FAR_LEVELS, FAR_INTERNAL_FORMAT, FAR_SIZE, FAR_SIZE, layers);
+	glTexStorage3D(GL_TEXTURE_2D_ARRAY, FAR_LEVELS, GR_FarInternalFormat(bits), FAR_SIZE, FAR_SIZE, layers);
 #else
 	for (int level = 0; level < FAR_LEVELS; level++)
-		glTexImage3D(GL_TEXTURE_2D_ARRAY, level, FAR_INTERNAL_FORMAT, FAR_SIZE >> level, FAR_SIZE >> level, layers, 0, GL_RGBA, FAR_TYPE, NULL);
+		glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GR_FarInternalFormat(bits), FAR_SIZE >> level, FAR_SIZE >> level, layers, 0, GL_RGBA, GR_FarType(bits), NULL);
 #endif
 	const GLenum error = glGetError();
 	if (error != GL_NO_ERROR)
-		eprintwarn("the far ground's copies: %d layers refused (GL error 0x%x)\n", layers, error);
+		eprintwarn("the far ground's copies: %d layers of %d bits refused (GL error 0x%x)\n", layers, bits, error);
 	return error == GL_NO_ERROR;
+}
+
+// Every level of every layer of the bound texture (g_farBits) made 0, nothing drawn: a GL gives new
+// storage whatever its memory held (a desktop's driver mostly zeros it, a phone's may not), and a copy
+// drawn before it is made, or a level a driver mishandles, is then nothing drawn, not static
+static void GR_FarZero(int layers)
+{
+	const int most = 16;	// layers of the first level a call
+	const size_t room = (size_t)FAR_SIZE * FAR_SIZE * most;	// texels
+	void* zeros = calloc(room, g_farBits == 8 ? 4 : 8);
+	if (!zeros)
+		return;
+	while (glGetError() != GL_NO_ERROR)
+		;
+	for (int l = 0, n = FAR_SIZE; l < FAR_LEVELS; l++, n >>= 1)
+	{
+		const int step = (int)(room / ((size_t)n * n));
+		for (int z = 0; z < layers; z += step)
+			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, z, n, n, step < layers - z ? step : layers - z, GL_RGBA, GR_FarType(g_farBits), zeros);
+	}
+	free(zeros);
+	const GLenum error = glGetError();
+	if (error != GL_NO_ERROR)
+		eprintwarn("the far ground's copies: clearing them refused (GL error 0x%x)\n", error);
+}
+
+// The bound texture's sampling: every level, clamped, trilinear, and as many texels along the pixel's
+// longer side as the GL takes (16 at most), where it has it
+static void GR_FarParameters()
+{
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, FAR_LEVELS - 1);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+
+	GLfloat anisotropy = 1.0f;
+	if (SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic") || SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic"))
+	{
+		glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &anisotropy);
+		anisotropy = anisotropy > 16.0f ? 16.0f : anisotropy < 1.0f ? 1.0f : anisotropy;
+		glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, anisotropy);
+	}
+}
+
+static void GR_FarPend(int layer);
+
+// The copies' texture made again in the format wanted (PsyX_SetFarBits), as many layers, bound to its
+// unit (active): the layers keep their rectangles, each made again before it is next drawn (those drawn
+// lately at once, as VRAM written makes them). Where the GL refuses the format, the texture is kept
+static void GR_FarReformat()
+{
+	const TextureID old = g_farTexture;
+	glGenTextures(1, &g_farTexture);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
+	if (!GR_FarStorage(g_farLayers, g_farBitsWanted))
+	{
+		GR_DestroyTexture(g_farTexture);
+		g_farTexture = old;
+		glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
+		eprintwarn("the far ground's copies: kept at %d bits\n", g_farBits);
+		g_farBitsWanted = g_farBits;
+		return;
+	}
+	GR_DestroyTexture(old);
+	g_farBits = g_farBitsWanted;
+	GR_FarParameters();
+	GR_FarZero(g_farLayers);
+	g_farUploadChecks = FAR_UPLOAD_CHECKS;
+	for (int l = 0; l < g_farLayers; l++)
+	{
+		FarLayer& f = g_farLayer[l];
+		if (!f.key)
+			continue;
+		f.valid = false;
+		if (f.frame + FAR_KEPT >= g_farFrame)
+			GR_FarPend(l);
+	}
+	eprintinfo("the far ground's copies: %d layers, %d bits a channel\n", g_farLayers, g_farBits);
 }
 #endif
 
@@ -3400,7 +3517,8 @@ static void GR_FarInitialise()
 	glGenTextures(1, &g_farTexture);
 	glActiveTexture(GL_TEXTURE2);
 	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
-	while (layers >= 64 && !GR_FarStorage(layers))
+	g_farBits = g_farBitsWanted;
+	while (layers >= 64 && !GR_FarStorage(layers, g_farBits))
 		layers /= 2;
 	if (layers < 64)
 	{
@@ -3418,41 +3536,26 @@ static void GR_FarInitialise()
 	}
 	g_farLayers = layers;
 	g_farUploadChecks = FAR_UPLOAD_CHECKS;
-	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
-	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, FAR_LEVELS - 1);
-	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-
-	// as many texels along the pixel's longer side as the GL takes (16 at most), where it has it
-	GLfloat anisotropy = 1.0f;
-	if (SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic") || SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic"))
-	{
-		glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &anisotropy);
-		anisotropy = anisotropy > 16.0f ? 16.0f : anisotropy < 1.0f ? 1.0f : anisotropy;
-		glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, anisotropy);
-	}
-
+	GR_FarParameters();
+	GR_FarZero(layers);
 	glActiveTexture(GL_TEXTURE0);
 
-	// a copy's levels: 64 by 64 and the rest, four 16-bit channels a texel
+	// a copy's levels: 64 by 64 and the rest, four 16-bit channels a texel; and a level as uploaded
 	g_farTexels = (unsigned short*)malloc(FAR_SIZE * FAR_SIZE * 4 * sizeof(unsigned short) * 2);
-#if defined(RENDERER_OGLES)
-	g_farHalves = (unsigned short*)malloc(FAR_SIZE * FAR_SIZE * 4 * sizeof(unsigned short));
-	if (!g_farHalves)
+	g_farConverted = malloc(FAR_SIZE * FAR_SIZE * 4 * sizeof(unsigned short));
+	if (!g_farTexels || !g_farConverted)
 	{
 		free(g_farTexels);
 		g_farTexels = NULL;
-	}
-#endif
-	if (!g_farTexels)
-	{
+		free(g_farConverted);
+		g_farConverted = NULL;
 		GR_DestroyTexture(g_farTexture);
 		free(g_farLayer);
 		g_farLayer = NULL;
 		g_farLayers = 0;
+		return;
 	}
+	eprintinfo("the far ground's copies: %d layers, %d bits a channel\n", g_farLayers, g_farBits);
 #endif
 }
 
@@ -3464,10 +3567,8 @@ static void GR_FarShutdown()
 	GR_DestroyTexture(g_farTexture);
 	free(g_farTexels);
 	g_farTexels = NULL;
-#if defined(RENDERER_OGLES)
-	free(g_farHalves);
-	g_farHalves = NULL;
-#endif
+	free(g_farConverted);
+	g_farConverted = NULL;
 	free(g_farLayer);
 	g_farLayer = NULL;
 	g_farLayers = 0;
@@ -3721,6 +3822,12 @@ static void GR_FarMake(const FarLayer& f, unsigned short* texels)
 void GR_FarPrepare(void)
 {
 #if FAR_AVAILABLE
+	if (g_farLayers && g_farBitsWanted != g_farBits)
+	{
+		glActiveTexture(GL_TEXTURE2);
+		GR_FarReformat();
+		glActiveTexture(GL_TEXTURE0);
+	}
 	if (!g_farPendingCount)
 		return;
 
@@ -3738,7 +3845,7 @@ void GR_FarPrepare(void)
 		g_farLayer[layer].sum = GR_FarSum(g_farLayer[layer]);
 		for (int l = 0, n = FAR_SIZE; l < FAR_LEVELS; l++, n >>= 1)
 		{
-			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, layer, n, n, 1, GL_RGBA, FAR_TYPE, GR_FarLevelData(level, n));
+			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, layer, n, n, 1, GL_RGBA, GR_FarType(g_farBits), GR_FarLevelData(level, n));
 			if (n == 1)
 				break;
 			// the next level, after this one in the buffer (the first goes to its second half)
@@ -3776,6 +3883,21 @@ void GR_FarPrepare(void)
 	g_farMade += g_farPendingCount;
 	g_frameCost.farCopies += g_farPendingCount;
 	g_farPendingCount = 0;
+#endif
+}
+
+extern "C" int PsyX_SetFarBits(int bits)
+{
+	g_farBitsWanted = bits == 8 ? 8 : 16;
+	return g_farBitsWanted;
+}
+
+extern "C" int PsyX_Mesh_FarBits(void)
+{
+#if FAR_AVAILABLE
+	return g_farLayers ? g_farBits : 0;
+#else
+	return 0;
 #endif
 }
 

@@ -672,6 +672,15 @@ extern void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* larger, unsig
    (checked in the first batches after the texture is made; may be NULL) */
 extern int PsyX_Mesh_FarStorage(unsigned int* uploadErrors);
 
+/* The far ground's copies' bits a channel in the GPU's memory: 16 (the default; on OpenGL ES half floats)
+   or 8 (GL_RGBA8 on every GL, half the memory; a texel drawn of more than 510 under a texel of the copy's
+   smallest levels rounded to none). The texture is made again at the next table drawn, its copies made
+   again as they are drawn. Returns the bits set (8 or 16; anything else is 16) */
+extern int PsyX_SetFarBits(int bits);
+
+/* The far ground's copies' bits a channel now, 0 where there are none */
+extern int PsyX_Mesh_FarBits(void);
+
 /* For tests without a window: what DrawOTag would draw of an ordering table is parsed in the drawing
    environment as it is and written to the motion trace as a scene of its own; nothing is drawn */
 extern void PsyX_Trace_OTag(void* ot);
