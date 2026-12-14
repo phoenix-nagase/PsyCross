@@ -777,7 +777,14 @@ void PsyX_Initialise(char* appName, int width, int height, int fullscreen)
 #if defined(__EMSCRIPTEN__)
 	SDL_SetHint(SDL_HINT_EMSCRIPTEN_ASYNCIFY, "0");
 #endif
-	
+#if defined(PSYX_ANGLE_DIR)
+	// OpenGL ES on macOS, ANGLE's (the build's ANGLE_DIR): SDL's EGL from its libraries, unless the
+	// environment names others
+	SDL_SetHintWithPriority(SDL_HINT_OPENGL_ES_DRIVER, "1", SDL_HINT_DEFAULT);
+	SDL_SetHintWithPriority("SDL_EGL_LIBRARY", PSYX_ANGLE_DIR "/libEGL.dylib", SDL_HINT_DEFAULT);
+	SDL_SetHintWithPriority("SDL_OPENGL_LIBRARY", PSYX_ANGLE_DIR "/libGLESv2.dylib", SDL_HINT_DEFAULT);
+#endif
+
 	if (SDL_Init(SDL_INIT_VIDEO) != 0)
 	{
 		eprinterr("Failed to initialise SDL\n");
