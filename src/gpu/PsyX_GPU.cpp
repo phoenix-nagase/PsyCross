@@ -71,7 +71,10 @@ struct GPUDrawSplit
 
 #define MAX_DRAW_SPLITS	 4096
 
-GrVertex g_vertexBuffer[MAX_VERTEX_BUFFER_SIZE];
+// The vertices of a frame's draws, 3.4 MB: on the heap, not in the
+// program's data, which a game keeping the console's 24-bit primitive
+// tags must fit in the 16 MB from the base it gives (PsyX_SetPrimBase).
+GrVertex* g_vertexBuffer = new GrVertex[MAX_VERTEX_BUFFER_SIZE]();
 GPUDrawSplit g_splits[MAX_DRAW_SPLITS];
 
 int g_vertexIndex = 0;
