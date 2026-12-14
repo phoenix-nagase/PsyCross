@@ -3343,6 +3343,9 @@ static int g_farPendingCount;
 static int g_farClock;			// where the search for a layer to give to a new tile goes on from
 static unsigned int g_farFrame = FAR_KEPT + 1;
 static unsigned int g_farFound, g_farLarger, g_farMissed, g_farMade;	// since the start (PsyX_Mesh_FarCounts)
+#define FAR_UPLOAD_CHECKS	8	// batches of uploads checked for the GL's errors after the texture is made
+static int g_farUploadChecks;
+static unsigned int g_farUploadErrors;	// since the start (PsyX_Mesh_FarStorage)
 
 #if FAR_AVAILABLE
 static TextureID g_farTexture;
@@ -3397,6 +3400,31 @@ static const void* GR_FarLevelData(const unsigned short* level, int n)
 #endif
 #endif
 
+#if FAR_AVAILABLE
+// The copies' texture, bound, given storage for every level of the layers, and whether the GL took it.
+// OpenGL ES 3.0 has glTexStorage3D, every level at once: some drivers of ES refuse glTexImage3D's level
+// of an array texture with more layers than their largest 3D texture's side at that level (SwiftShader's,
+// Android's emulator's: 8192 >> 4 is under 1024 layers, so levels 4 to 6, the farthest ground's, were
+// never made): an incomplete texture, black on one GL, on another whatever its memory held (the likely
+// static an Android handheld showed where the ground is farthest). OpenGL 3.3 has no glTexStorage3D
+// (4.2's): each level, as before
+static bool GR_FarStorage(int layers)
+{
+	while (glGetError() != GL_NO_ERROR)
+		;
+#if defined(RENDERER_OGLES)
+	glTexStorage3D(GL_TEXTURE_2D_ARRAY, FAR_LEVELS, FAR_INTERNAL_FORMAT, FAR_SIZE, FAR_SIZE, layers);
+#else
+	for (int level = 0; level < FAR_LEVELS; level++)
+		glTexImage3D(GL_TEXTURE_2D_ARRAY, level, FAR_INTERNAL_FORMAT, FAR_SIZE >> level, FAR_SIZE >> level, layers, 0, GL_RGBA, FAR_TYPE, NULL);
+#endif
+	const GLenum error = glGetError();
+	if (error != GL_NO_ERROR)
+		eprintwarn("the far ground's copies: %d layers refused (GL error 0x%x)\n", layers, error);
+	return error == GL_NO_ERROR;
+}
+#endif
+
 static void GR_FarInitialise()
 {
 #if FAR_AVAILABLE
@@ -3404,19 +3432,31 @@ static void GR_FarInitialise()
 	glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &layers);
 	if (layers < 64)
 		return;
-	g_farLayers = layers < FAR_LAYERS_MOST ? layers : FAR_LAYERS_MOST;
-	g_farLayer = (FarLayer*)calloc(g_farLayers, sizeof(FarLayer));
-	if (!g_farLayer)
-	{
-		g_farLayers = 0;
-		return;
-	}
+	layers = layers < FAR_LAYERS_MOST ? layers : FAR_LAYERS_MOST;
 
+	// as many layers as the GL gives storage for, halved until it does (64 at least), or none: each
+	// polygon then averaged texel by texel, as it is where no copy is free
 	glGenTextures(1, &g_farTexture);
 	glActiveTexture(GL_TEXTURE2);
 	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
-	for (int level = 0; level < FAR_LEVELS; level++)
-		glTexImage3D(GL_TEXTURE_2D_ARRAY, level, FAR_INTERNAL_FORMAT, FAR_SIZE >> level, FAR_SIZE >> level, g_farLayers, 0, GL_RGBA, FAR_TYPE, NULL);
+	while (layers >= 64 && !GR_FarStorage(layers))
+		layers /= 2;
+	if (layers < 64)
+	{
+		eprintwarn("the far ground's copies: no storage, the far ground averaged texel by texel\n");
+		glActiveTexture(GL_TEXTURE0);
+		GR_DestroyTexture(g_farTexture);
+		return;
+	}
+	g_farLayer = (FarLayer*)calloc(layers, sizeof(FarLayer));
+	if (!g_farLayer)
+	{
+		glActiveTexture(GL_TEXTURE0);
+		GR_DestroyTexture(g_farTexture);
+		return;
+	}
+	g_farLayers = layers;
+	g_farUploadChecks = FAR_UPLOAD_CHECKS;
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, FAR_LEVELS - 1);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -3470,6 +3510,12 @@ static void GR_FarShutdown()
 	free(g_farLayer);
 	g_farLayer = NULL;
 	g_farLayers = 0;
+	// the table and the pending list are of those layers: a texture made again (a context lost) may
+	// have fewer
+	memset(g_farHash, 0, sizeof(g_farHash));
+	g_farHashGone = 0;
+	g_farPendingCount = 0;
+	g_farClock = 0;
 #endif
 }
 
@@ -3720,6 +3766,9 @@ void GR_FarPrepare(void)
 	// uploaded as VRAM's rectangles are: no drawing to the texture, which a GL may make wait for the
 	// frames still drawn from it
 	glActiveTexture(GL_TEXTURE2);
+	if (g_farUploadChecks > 0)
+		while (glGetError() != GL_NO_ERROR)
+			;
 	for (int i = 0; i < g_farPendingCount; i++)
 	{
 		const int layer = g_farPending[i];
@@ -3750,11 +3799,30 @@ void GR_FarPrepare(void)
 		g_farLayer[layer].valid = true;
 		g_farLayer[layer].pending = false;
 	}
+	// the uploads of the first batches after the texture is made checked, and an error said: not every
+	// batch, as glGetError waits for the driver's own thread on some GLs (Android's)
+	if (g_farUploadChecks > 0)
+	{
+		g_farUploadChecks--;
+		const GLenum error = glGetError();
+		if (error != GL_NO_ERROR)
+		{
+			g_farUploadErrors++;
+			eprintwarn("the far ground's copies: an upload refused (GL error 0x%x)\n", error);
+		}
+	}
 	glActiveTexture(GL_TEXTURE0);
 	g_farMade += g_farPendingCount;
 	g_frameCost.farCopies += g_farPendingCount;
 	g_farPendingCount = 0;
 #endif
+}
+
+extern "C" int PsyX_Mesh_FarStorage(unsigned int* uploadErrors)
+{
+	if (uploadErrors)
+		*uploadErrors = g_farUploadErrors;
+	return g_farLayers;
 }
 
 extern "C" void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* larger, unsigned int* missed, unsigned int* made)

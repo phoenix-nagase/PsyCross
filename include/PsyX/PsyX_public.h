@@ -708,6 +708,11 @@ extern void PsyX_Mesh_Counts(unsigned int* meshes, unsigned int* polygons, unsig
    pixel. Any may be NULL */
 extern void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* larger, unsigned int* missed, unsigned int* made);
 
+/* The far ground's copies' layers the GL gave storage for (each level of each), 0 where there are none
+   (OpenGL ES 2, or no storage given), and since the start the batches of uploads to them the GL refused
+   (checked in the first batches after the texture is made; may be NULL) */
+extern int PsyX_Mesh_FarStorage(unsigned int* uploadErrors);
+
 /* For tests without a window: what DrawOTag would draw of an ordering table is parsed in the drawing
    environment as it is and written to the motion trace as a scene of its own; nothing is drawn */
 extern void PsyX_Trace_OTag(void* ot);
