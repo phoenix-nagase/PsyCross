@@ -638,54 +638,65 @@ VECTOR* ApplyMatrixLV(MATRIX* m, VECTOR* v0, VECTOR* v1)
 	return v1;
 }
 
+// The sine and cosine of a as the RotMatrix family has them: from
+// rcossin_tbl, whose cosines are not rcos's (see rcossin_tbl.h), a negative
+// angle by its opposite's.
+static void rot_sincos(int a, int* s, int* c)
+{
+	uint i;
+
+	if (a < 0)
+	{
+		i = (0U - (uint)a) & 0xfffU;
+		*s = -rcossin_tbl[i * 2];
+	}
+	else
+	{
+		i = (uint)a & 0xfffU;
+		*s = rcossin_tbl[i * 2];
+	}
+	*c = rcossin_tbl[i * 2 + 1];
+}
+
 MATRIX* RotMatrix(SVECTOR* r, MATRIX* m)
 {
-	// correct Psy-Q implementation
+	// Psy-Q's, product for product: each one shifted down on its own,
+	// negated before the shift where the library negates
 	int c0, c1, c2;
 	int s0, s1, s2;
-	int s2p0, s2m0, c2p0, c2m0;
-	int	s2c0, s2s0, c2c0, c2s0;
+	int t;
 
-	c0 = rcos(r->vx);
-	c1 = rcos(r->vy);
-	c2 = rcos(r->vz);
-	s0 = rsin(r->vx);
-	s1 = rsin(r->vy);
-	s2 = rsin(r->vz);
-	s2p0 = rsin(r->vz + r->vx);
-	s2m0 = rsin(r->vz - r->vx);
-	c2p0 = rcos(r->vz + r->vx);
-	c2m0 = rcos(r->vz - r->vx);
-	s2c0 = (s2p0 + s2m0) / 2;
-	c2s0 = (s2p0 - s2m0) / 2;
-	s2s0 = (c2m0 - c2p0) / 2;
-	c2c0 = (c2m0 + c2p0) / 2;
+	rot_sincos(r->vx, &s0, &c0);
+	rot_sincos(r->vy, &s1, &c1);
+	rot_sincos(r->vz, &s2, &c2);
 
-	m->m[0][0] = FIXED(c2 * c1);
-	m->m[1][0] = s2c0 + FIXED(c2s0 * s1);
-	m->m[2][0] = s2s0 - FIXED(c2c0 * s1);
-	m->m[0][1] = -FIXED(s2 * c1);
-	m->m[1][1] = c2c0 - FIXED(s2s0 * s1);
-	m->m[2][1] = c2s0 + FIXED(s2c0 * s1);
 	m->m[0][2] = s1;
-	m->m[1][2] = -FIXED(c1 * s0);
+	m->m[1][2] = FIXED(-(c1 * s0));
 	m->m[2][2] = FIXED(c1 * c0);
+	m->m[0][0] = FIXED(c2 * c1);
+	m->m[0][1] = FIXED(-(s2 * c1));
+
+	t = FIXED(c2 * -s1);
+	m->m[1][0] = FIXED(s2 * c0) - FIXED(t * s0);
+	m->m[2][0] = FIXED(s2 * s0) + FIXED(t * c0);
+
+	t = FIXED(s2 * -s1);
+	m->m[1][1] = FIXED(c2 * c0) + FIXED(t * s0);
+	m->m[2][1] = FIXED(c2 * s0) - FIXED(t * c0);
 
 	return m;
 }
 
 MATRIX* RotMatrixYXZ(SVECTOR* r, MATRIX* m)
 {
-	// correct Psy-Q implementation
+	// Psy-Q's
 	int c0, c1, c2;
 	int s0, s1, s2;
+	int t;
 
-	c0 = rcos(r->vx);
-	c1 = rcos(r->vy);
-	c2 = rcos(r->vz);
-	s0 = rsin(r->vx);
-	s1 = rsin(r->vy);
-	s2 = rsin(r->vz);
+	rot_sincos(r->vx, &s0, &c0);
+	rot_sincos(r->vy, &s1, &c1);
+	rot_sincos(r->vz, &s2, &c2);
 
 	// Y-axis
 	m->m[1][0] = FIXED(s2 * c0);
@@ -693,15 +704,15 @@ MATRIX* RotMatrixYXZ(SVECTOR* r, MATRIX* m)
 	m->m[1][2] = -s0;
 
 	// X-axis
-	int x0 = FIXED(s1 * s0);
-	m->m[0][0] = FIXED(c1 * c2) + FIXED(x0 * s2);
-	m->m[0][1] = FIXED(x0 * c2) - FIXED(c1 * s2);
+	t = FIXED(s1 * s0);
+	m->m[0][0] = FIXED(c1 * c2) + FIXED(t * s2);
+	m->m[0][1] = FIXED(t * c2) - FIXED(c1 * s2);
 	m->m[0][2] = FIXED(s1 * c0);
 
 	// Z-axis
-	int z0 = FIXED(c1 * s0);
-	m->m[2][1] = FIXED(s1 * s2) + FIXED(z0 * c2);
-	m->m[2][0] = FIXED(z0 * s2) - FIXED(s1 * c2);
+	t = FIXED(c1 * s0);
+	m->m[2][1] = FIXED(s1 * s2) + FIXED(t * c2);
+	m->m[2][0] = FIXED(t * s2) - FIXED(s1 * c2);
 	m->m[2][2] = FIXED(c1 * c0);
 
 	return m;
@@ -709,10 +720,11 @@ MATRIX* RotMatrixYXZ(SVECTOR* r, MATRIX* m)
 
 MATRIX* RotMatrixX(int r, MATRIX* m)
 {
-	// correct Psy-Q implementation
-	int s0 = rsin(r);
-	int c0 = rcos(r);
+	// Psy-Q's
+	int s0, c0;
 	int t1, t2;
+
+	rot_sincos(r, &s0, &c0);
 	t1 = m->m[1][0];
 	t2 = m->m[2][0];
 	m->m[1][0] = FIXED(t1 * c0 - t2 * s0);
@@ -731,10 +743,11 @@ MATRIX* RotMatrixX(int r, MATRIX* m)
 
 MATRIX* RotMatrixY(int r, MATRIX* m)
 {
-	// correct Psy-Q implementation
-	int s0 = rsin(r);
-	int c0 = rcos(r);
+	// Psy-Q's
+	int s0, c0;
 	int t1, t2;
+
+	rot_sincos(r, &s0, &c0);
 	t1 = m->m[0][0];
 	t2 = m->m[2][0];
 	m->m[0][0] = FIXED(t1 * c0 + t2 * s0);
@@ -753,10 +766,11 @@ MATRIX* RotMatrixY(int r, MATRIX* m)
 
 MATRIX* RotMatrixZ(int r, MATRIX* m)
 {
-	// correct Psy-Q implementation
-	int s0 = rsin(r);
-	int c0 = rcos(r);
+	// Psy-Q's
+	int s0, c0;
 	int t1, t2;
+
+	rot_sincos(r, &s0, &c0);
 	t1 = m->m[0][0];
 	t2 = m->m[1][0];
 	m->m[0][0] = FIXED(t1 * c0 - t2 * s0);
@@ -956,20 +970,31 @@ void SetFogNearFar(int a, int b, int h)
 	SetDQB((b << 12) / (b - a) << 12);
 }
 
+// libgte's sin over a whole turn from rsin_tbl's quarter.
+static int sin_1(int a)
+{
+	if (a < 0x801)
+		return a < 0x401 ? rsin_tbl[a] : rsin_tbl[0x800 - a];
+
+	return a < 0xc01 ? -rsin_tbl[a - 0x800] : -rsin_tbl[0x1000 - a];
+}
+
 int rsin(int a)
 {
 	if (a < 0)
-		return -rcossin_tbl[(-a & 0xfffU) * 2];
+		return -sin_1((int)((0U - (uint)a) & 0xfffU));
 
-	return rcossin_tbl[(a & 0xfffU) * 2];
+	return sin_1(a & 0xfff);
 }
 
 int rcos(int a)
 {
-	if (a < 0)
-		return rcossin_tbl[(-a & 0xfffU) * 2 + 1];
+	a = (int)((a < 0 ? 0U - (uint)a : (uint)a) & 0xfffU);
 
-	return rcossin_tbl[(a & 0xfffU) * 2 + 1];
+	if (a < 0x801)
+		return a < 0x401 ? rsin_tbl[0x400 - a] : -rsin_tbl[a - 0x400];
+
+	return a < 0xc01 ? -rsin_tbl[0xc00 - a] : rsin_tbl[a - 0xc00];
 }
 
 int ratan2(int y, int x)
@@ -1020,23 +1045,44 @@ int ratan2(int y, int x)
 }
 
 // scales (x, y, z) to length ONE; returns the sum of the squares, in 32 bits
+// libgte's vector_normal_core: the GTE squares the components (each taken
+// as 16 bits, as the registers hold them) and sums them; the sum's leading
+// zeros pick an entry of inv_sqrt_tbl and a shift, and the components are
+// scaled by the one and shifted down by the other. Returns the sum of the
+// squares. Whole numbers only, as on the console; the sums wrap as its do.
 static int VectorNormal_xyz(int x, int y, int z, int* out)
 {
-	long long sq = (long long)x * x + (long long)y * y + (long long)z * z;
+	int ix = (short)x;
+	int iy = (short)y;
+	int iz = (short)z;
+	int sq = (int)((uint)(ix * ix) + (uint)(iy * iy) + (uint)(iz * iz));
+	int lz, shift, i, f;
 
 	if (sq == 0)
 	{
+		// the console's scale then comes from before the table, but scales 0
 		out[0] = out[1] = out[2] = 0;
 		return 0;
 	}
 
-	double scale = (double)ONE / sqrt((double)sq);
+	lz = (int)gte_leadingzerocount((uint)sq) & ~1;
+	shift = (31 - lz) >> 1;
 
-	out[0] = (int)(x * scale);
-	out[1] = (int)(y * scale);
-	out[2] = (int)(z * scale);
+	if (lz >= 24)
+		i = (int)((uint)sq << (lz - 24));
+	else
+		i = sq >> (24 - lz);
 
-	return (int)(unsigned int)sq;
+	i -= 64;
+	// a negative sum (three squares past 2^31) reads outside the table on
+	// the console; nothing in the game makes one
+	f = (i >= 0 && i < 192) ? inv_sqrt_tbl[i] : 0;
+
+	out[0] = (f * ix) >> (shift & 31);
+	out[1] = (f * iy) >> (shift & 31);
+	out[2] = (f * iz) >> (shift & 31);
+
+	return sq;
 }
 
 int VectorNormal(VECTOR* v0, VECTOR* v1)
@@ -1075,10 +1121,40 @@ int VectorNormalSS(SVECTOR* v0, SVECTOR* v1)
 	return sq;
 }
 
+// libgte's arctangent steps, in 4096ths of a turn.
+static const int catan_angle_tbl[12] = {
+	0x1ff, 0x12e, 0x9f, 0x51, 0x29, 0x14, 0xa, 5, 3, 1, 0, 0
+};
+
 int catan(int a)
 {
-	// a is a tangent in 20.12 fixed point; the angle is in 4096ths of a turn
-	return ratan2(a, ONE);
+	// Psy-Q's: a is a tangent in 20.12 fixed point, the angle in 4096ths of
+	// a turn, by twelve CORDIC steps. Not ratan2(a, ONE), which most tangents
+	// give a unit or two apart from (catan(0) is 1). The sums wrap as the
+	// console's do.
+	int x = ONE;
+	int y = a;
+	int z = 0;
+	int i, nx;
+
+	for (i = 0; i < 12; i++)
+	{
+		if (y < 0)
+		{
+			nx = (int)((uint)x - (uint)(y >> i));
+			y = (int)((uint)y + (uint)(x >> i));
+			z -= catan_angle_tbl[i];
+		}
+		else
+		{
+			nx = (int)((uint)x + (uint)(y >> i));
+			y = (int)((uint)y - (uint)(x >> i));
+			z += catan_angle_tbl[i];
+		}
+		x = nx;
+	}
+
+	return z;
 }
 
 int SquareRoot0(int a)
