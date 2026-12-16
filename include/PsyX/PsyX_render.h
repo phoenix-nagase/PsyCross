@@ -268,15 +268,14 @@ extern void*		GR_Between_Current(void);
 extern void			GR_Between_UseTarget(void* target);
 extern void			GR_Between_Show(void);
 
-// The far ground's averaged copies (PsyX_Mesh_SetAverage): an averaged polygon whose rectangle in the
-// texture is 64 texels or fewer each way is drawn from a copy of those texels through their palette, and
-// copies of that averaged ahead of time a half, a quarter, ... the size, in a layer of an array texture: the
-// GPU's own filtering of those (trilinear, anisotropic) rather than tens of texels looked up a pixel.
-// GR_FarAvailable: whether the GL has them. GR_FarFind: the layer (plus 1) for a polygon of this page,
-// palette and rectangle of texels (inclusive), *size its texels across and down less 1 (six bits each), the
-// copy made before it is drawn; 0 where the rectangle is larger or no layer is free (the polygon averaged
-// as before). GR_FarPrepare, before a table's splits are drawn: the layers found since the last made from
-// VRAM as it is then
+// The meshes' averaged copies (PsyX_Mesh_SetAverage): an averaged polygon's rectangle of the texture,
+// through its palette, and copies of that averaged ahead of time a half, a quarter, ... the size, in a layer
+// of an array texture, drawn where the polygon is smaller than its texture by the GPU's own filtering of
+// those (trilinear, anisotropic). GR_FarAvailable: whether the GL has them. GR_FarFind: the layer (plus 1)
+// for a polygon of this page, palette and rectangle of texels (inclusive), *size its texels across and down
+// less 1 (eight bits each), the copy made before it is drawn; 0 where no layer is free (the polygon drawn
+// with the console's texel). GR_FarPrepare, before a table's splits are drawn: the layers found since the
+// last made from VRAM as it is then
 extern int			GR_FarAvailable(void);
 extern int			GR_FarFind(int tpage, int clut, const unsigned char rect[4], int* size);
 extern void			GR_FarPrepare(void);

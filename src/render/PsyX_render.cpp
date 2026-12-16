@@ -604,11 +604,13 @@ GLint u_projectionLoc;
 GLint u_projection3DLoc;
 GLint u_texelSizeLoc;
 
-// samplePSX(tc) fetches the texel tc lies in. A texel found by floor() is fetched at its middle (+0.5):
-// at its corner, the page's place (v_page_clut, a varying, only 0.00025 of a texel past the corner) is
-// as the GL interpolates it, which on some (Mesa's llvmpipe) falls short and takes the texel before
-// VRAM's bytes, a palette's index or two, are rounded to whole ones as read: a texture read at a GL's lowest
-// precision (GLSL ES's default for textures, 8 bits on some phones) is near them, not on them
+#if defined(ES2_SHADERS)
+// OpenGL ES 2 (no texelFetch, no integers to speak of): samplePSX(tc) fetches the texel tc lies in at a
+// place in VRAM's texture. A texel found by floor() is fetched at its middle (+0.5): at its corner, the
+// page's place (v_page_clut, a varying, only 0.00025 of a texel past the corner) is as the GL interpolates
+// it, which on some (Mesa's llvmpipe) falls short and takes the texel before. VRAM's bytes, a palette's
+// index or two, are rounded to whole ones as read: a texture read at a GL's lowest precision (GLSL ES's
+// default for textures, 8 bits on some phones) is near them, not on them
 #define GPU_SAMPLE_TEXTURE_4BIT_FUNC\
     "   // returns 16 bit colour\n"\
     "   vec2 samplePSX(vec2 tc) {\n"\
@@ -659,6 +661,45 @@ GLint u_texelSizeLoc;
 		"	vec2 VRAM(vec2 uv) { return texture2D(s_texture, uv).rg; }\n"
 #endif
 
+#else
+// OpenGL 3 and OpenGL ES 3: samplePSX(tc) is the texel tc lies in, read as the console's GPU reads it, by
+// whole words of VRAM (texelFetch): the texel's word in the page, its index there (4 or 8 bits), the
+// palette's word at that index, no place in a texture made of floats and rounded by the GL. The page's
+// and the palette's places (v_page_clut: a texel's, and a part of VRAM's size) are the same at every
+// corner, rounded to the whole word they are. VRAM's bytes rounded to whole ones as read, as on ES 2. A
+// word's place wraps at the texture's size, VRAM's or an untextured polygon's white texel's (1 by 1)
+#define GPU_FETCH_VRAM_FUNC \
+		"	uniform sampler2D s_texture;\n"\
+		"	vec2 VRAM(ivec2 p) { return texelFetch(s_texture, p & (textureSize(s_texture, 0) - ivec2(1)), 0).rg; }\n"\
+		"	ivec2 pageAt() { return ivec2(floor(v_page_clut.xy + vec2(0.5))); }\n"\
+		"	ivec2 clutAt() { return ivec2(floor(v_page_clut.zw * vec2(1024.0, 512.0) + vec2(0.5))); }\n"\
+		"	ivec2 texelAt(vec2 tc) { return ivec2(clamp(floor(tc), vec2(0.0), vec2(255.0))); }\n"\
+		"	int byteOf(float b) { return int(floor(b * 255.0 + 0.5)); }\n"
+
+#define GPU_SAMPLE_TEXTURE_4BIT_FUNC\
+	"	// returns 16 bit colour\n"\
+	"	vec2 samplePSX(vec2 tc) {\n"\
+	"		ivec2 t = texelAt(tc);\n"\
+	"		vec2 word = VRAM(pageAt() + ivec2(t.x >> 2, t.y));\n"\
+	"		int b = byteOf(_idx2(word, (t.x >> 1) & 1));\n"\
+	"		int index = (t.x & 1) == 0 ? (b & 15) : (b >> 4);\n"\
+	"		return VRAM(clutAt() + ivec2(index, 0));\n"\
+	"	}\n"
+
+#define GPU_SAMPLE_TEXTURE_8BIT_FUNC\
+	"	// returns 16 bit colour\n"\
+	"	vec2 samplePSX(vec2 tc) {\n"\
+	"		ivec2 t = texelAt(tc);\n"\
+	"		vec2 word = VRAM(pageAt() + ivec2(t.x >> 1, t.y));\n"\
+	"		return VRAM(clutAt() + ivec2(byteOf(_idx2(word, t.x & 1)), 0));\n"\
+	"	}\n"
+
+#define GPU_SAMPLE_TEXTURE_16BIT_FUNC\
+	"	vec2 samplePSX(vec2 tc) {\n"\
+	"		return VRAM(pageAt() + texelAt(tc));\n"\
+	"	}\n"
+#endif
+
 #if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
 
 #	define GPU_DITHERING \
@@ -687,102 +728,52 @@ GLint u_texelSizeLoc;
 
 #endif
 
-// The far ground's averaged copies (GR_FarFind): a polygon given a layer (v_far.x, the layer plus 1; v_far.y
-// its size code, the texels across and down its rectangle (v_rect) less 1, the first six bits and the next
-// six) is drawn from it where it is drawn smaller than it is, by the GPU's own filtering
-// of the copies, anisotropic: the place in the tile and the pixel's extent there (P's derivatives) over the
-// tile's size. A copy's texel is its colour times the share of the texels under it the console draws, and
-// that share (premultiplied): the colour is the one over the other, the fragment's share the share, as
-// averagedTextureSample's are. Filtered or not (v_filter), the copies are blended: the nearest texel of a
-// copy, a mean of the texels under it, would step from one to the next as the ground moves (the shimmer
-// averaging is for)
+// A mesh's averaged texture (PsyX_Mesh_SetAverage): mipmaps, filtered by the GPU. Each averaged
+// polygon's rectangle of the texture (v_rect) is copied through its palette into a layer of an array
+// texture with its mipmaps (GR_FarFind: v_far.x, the layer plus 1; v_far.y its size code, the texels
+// across and down the rectangle less 1, eight bits each). Where a pixel covers more than a texel either
+// way (by P's derivatives, dx and dy), the pixel is the GPU's filtering of those (trilinear, anisotropic),
+// the place in the rectangle and the pixel's extent there over the rectangle's size; where it covers a
+// texel or less, the console's own texel, the filtered or the nearest, whole. A copy's texel is its colour
+// times the share of the texels under it the console draws, and that share (premultiplied): the colour is
+// the one over the other, the fragment's share (its alpha, for BM_COVERAGE) the share. Filtered or not
+// (v_filter), the copies are blended: the nearest texel of a copy, a mean of the texels under it, would
+// step from one to the next as the ground moves (the shimmer averaging is for). A polygon given no
+// layer (none free) is the console's texel at every size. The derivatives are taken by main() before
+// anything is discarded: after a fragment of the pixels' quad is, GLSL ES leaves them undefined
 #if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
 #	define FAR_AVAILABLE 1
 #	define GPU_FAR_SAMPLE \
 	"	uniform sampler2DArray s_far;\n"\
 	"	vec4 farSample(vec2 P, vec2 dx, vec2 dy) {\n"\
 	"		float code = floor(v_far.y + 0.5);\n"\
-	"		vec2 size = vec2(mod(code, 64.0), floor(code / 64.0)) + vec2(1.0);\n"\
+	"		vec2 size = vec2(mod(code, 256.0), floor(code / 256.0)) + vec2(1.0);\n"\
 	"		vec3 T = vec3((P - floor(v_rect.xy + 0.5)) / size, floor(v_far.x + 0.5) - 1.0);\n"\
 	"		vec4 c = textureGrad(s_far, T, dx / size, dy / size);\n"\
 	"		if (c.a < 0.002) { discard; }\n"\
 	"		return vec4(c.rgb / c.a, c.a);\n"\
 	"	}\n"
-#	define GPU_FAR_BRANCH \
-	"		if (v_far.x > 0.5) return farSample(P, dx, dy);\n"
+#	define GPU_AVERAGED_SAMPLE \
+	"	vec4 averagedTextureSample(vec2 P, vec2 dx, vec2 dy) {\n"\
+	"		if (v_far.x > 0.5 && max(dot(dx, dx), dot(dy, dy)) > 1.002) return farSample(P, dx, dy);\n"\
+	"		vec4 t = v_filter > 0.5 ? filteredTextureSample(P) : nearestTextureSample(P);\n"\
+	"		t.w = 1.0;\n"\
+	"		return t;\n"\
+	"	}\n"
+#	define GPU_DERIVATIVES \
+	"		vec2 dx = dFdx(v_texcoord.xy);\n"\
+	"		vec2 dy = dFdy(v_texcoord.xy);\n"
 #else
 #	define FAR_AVAILABLE 0
 #	define GPU_FAR_SAMPLE
-#	define GPU_FAR_BRANCH
+#	define GPU_AVERAGED_SAMPLE \
+	"	vec4 averagedTextureSample(vec2 P, vec2 dx, vec2 dy) { vec4 t = nearestTextureSample(P); t.w = 1.0; return t; }\n"
+#	define GPU_DERIVATIVES \
+	"		vec2 dx = vec2(0.0);\n"\
+	"		vec2 dy = vec2(0.0);\n"
 #endif
 
-// A mesh's averaged texture (PsyX_Mesh_SetAverage): where a pixel covers more than a texel either way
-// (by how far the place in the texture moves from this pixel to the next across and down), the mean of
-// the texels at two places a texel along each, up to 16 and 64 in all, spread over the pixel's part of the texture and
-// none from outside v_rect, each through its palette; a texel the console does not draw has no part in
-// the colour, and the fragment's share (its alpha, for BM_COVERAGE) is that of the texels drawn. A
-// pixel no larger than a texel is the filtered or the nearest texel, whole. Filtered too
-// (PsyX_Mesh_SetFilter), each of those places is the four texels about it weighed by nearness, at one
-// place a texel along each way, up to 8 and 16 in all: a box filter of bilinear taps, which moves
-// smoothly as the place in the texture does where taps of the nearest texel step from texel to texel
-// (the far ground's shimmer), and which meets the filtered texel near. Needs the derivatives
 #if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
-#	define GPU_AVERAGED_SAMPLE \
-	"	vec4 averagedTextureSample(vec2 P) {\n"\
-	"		vec2 dx = dFdx(P);\n"\
-	"		vec2 dy = dFdy(P);\n"\
-	"		float lx = length(dx);\n"\
-	"		float ly = length(dy);\n"\
-	"		bool filtered = v_filter > 0.5;\n"\
-	"		float per = filtered ? 1.0 : 2.0;\n"\
-	"		float most = filtered ? 8.0 : 16.0;\n"\
-	"		float nx = lx <= 1.001 ? 1.0 : min(ceil(per * lx), most);\n"\
-	"		float ny = ly <= 1.001 ? 1.0 : min(ceil(per * ly), most);\n"\
-	"		if (lx <= 1.001 && ly <= 1.001) {\n"\
-	"			vec4 t = filtered ? filteredTextureSample(P) : nearestTextureSample(P);\n"\
-	"			t.w = 1.0;\n"\
-	"			return t;\n"\
-	"		}\n"\
-	GPU_FAR_BRANCH\
-	"		float all = filtered ? 16.0 : 64.0;\n"\
-	"		if (nx >= ny) nx = min(nx, max(filtered ? 2.0 : 4.0, floor(all / ny))); else ny = min(ny, max(filtered ? 2.0 : 4.0, floor(all / nx)));\n"\
-	"		vec2 lo = floor(v_rect.xy + 0.5);\n"\
-	"		vec2 hi = floor(v_rect.zw + 0.5);\n"\
-	"		vec4 sum = vec4(0.0);\n"\
-	"		float cover = 0.0;\n"\
-	"		for (int j = 0; j < 16; j++) {\n"\
-	"			if (float(j) >= ny) break;\n"\
-	"			for (int i = 0; i < 16; i++) {\n"\
-	"				if (float(i) >= nx) break;\n"\
-	"				vec2 Q = P + dx * ((float(i) + 0.5) / nx - 0.5) + dy * ((float(j) + 0.5) / ny - 0.5);\n"\
-	"				if (filtered) {\n"\
-	"					vec2 R = Q - vec2(0.5);\n"\
-	"					vec2 f = fract(R);\n"\
-	"					vec2 p0 = clamp(floor(R), lo, hi) + vec2(0.5);\n"\
-	"					vec2 p1 = clamp(floor(R) + vec2(1.0), lo, hi) + vec2(0.5);\n"\
-	"					vec2 C11 = samplePSX(p0);\n"\
-	"					vec2 C21 = samplePSX(vec2(p1.x, p0.y));\n"\
-	"					vec2 C12 = samplePSX(vec2(p0.x, p1.y));\n"\
-	"					vec2 C22 = samplePSX(p1);\n"\
-	"					float w11 = float(C11.r + C11.g > 0.0) * (1.0 - f.x) * (1.0 - f.y);\n"\
-	"					float w21 = float(C21.r + C21.g > 0.0) * f.x * (1.0 - f.y);\n"\
-	"					float w12 = float(C12.r + C12.g > 0.0) * (1.0 - f.x) * f.y;\n"\
-	"					float w22 = float(C22.r + C22.g > 0.0) * f.x * f.y;\n"\
-	"					sum += lut(C11) * w11 + lut(C21) * w21 + lut(C12) * w12 + lut(C22) * w22;\n"\
-	"					cover += w11 + w21 + w12 + w22;\n"\
-	"				} else {\n"\
-	"					vec2 C = samplePSX(clamp(floor(Q), lo, hi) + vec2(0.5));\n"\
-	"					float drawn = float(C.r + C.g > 0.0);\n"\
-	"					sum += lut(C) * drawn;\n"\
-	"					cover += drawn;\n"\
-	"				}\n"\
-	"			}\n"\
-	"		}\n"\
-	"		if (cover <= 0.0) { discard; }\n"\
-	"		vec4 t = sum / cover;\n"\
-	"		t.w = cover / (nx * ny);\n"\
-	"		return t;\n"\
-	"	}\n"
 // A depth-tested mesh's fragment (PsyX_Mesh_Depth) writes its depth: the logarithm of the vertex's
 // depth (the reciprocal of gl_FragCoord.w, which runs evenly across the polygon on the screen) times
 // v_depth, 1 to 262144 units over the buffer's range (four times the console's 16-bit depths, for a
@@ -793,8 +784,6 @@ GLint u_texelSizeLoc;
 	"		gl_FragDepth = clamp(log2(max(v_depth / gl_FragCoord.w, 1.0)) / 18.0, 0.0, 1.0);\n"
 #	define MESH_DEPTH_AVAILABLE 1
 #else
-#	define GPU_AVERAGED_SAMPLE \
-	"	vec4 averagedTextureSample(vec2 P) { vec4 t = nearestTextureSample(P); t.w = 1.0; return t; }\n"
 #	define GPU_MESH_DEPTH
 #	define MESH_DEPTH_AVAILABLE 0
 #endif
@@ -874,7 +863,7 @@ GLint u_texelSizeLoc;
 // (at 1280x720 with a wide view's margins the scale across is 3.005: one texel in two hundred a pixel
 // wider), and blending would only soften what is placed between pixels: taken as
 // nearestTextureSample takes it, the same texel in every case, so at a whole scale the picture is the
-// nearest texel's whatever is drawn and wherever. Needs the derivatives
+// nearest texel's whatever is drawn and wherever. Given the derivatives (main's)
 #if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
 #	define SHARP_2D_AVAILABLE 1
 #	define GPU_SHARP_SAMPLE \
@@ -886,8 +875,8 @@ GLint u_texelSizeLoc;
 	"		if (blendKind > 1.5 && blendKind < 2.5) W *= 1.0 - L.w;\n"\
 	"		sum += vec4(L.rgb * W, W);\n"\
 	"	}\n"\
-	"	vec4 sharpTextureSample(vec2 P) {\n"\
-	"		vec2 d = abs(dFdx(P)) + abs(dFdy(P));\n"\
+	"	vec4 sharpTextureSample(vec2 P, vec2 dx, vec2 dy) {\n"\
+	"		vec2 d = abs(dx) + abs(dy);\n"\
 	"		if (max(d.x, d.y) > 1.0) {\n"\
 	"			vec4 n = nearestTextureSample(P);\n"\
 	"			if (blendKind < 1.5) n.w = 1.0;\n"\
@@ -929,7 +918,7 @@ GLint u_texelSizeLoc;
 #else
 #	define SHARP_2D_AVAILABLE 0
 #	define GPU_SHARP_SAMPLE \
-	"	vec4 sharpTextureSample(vec2 P) { return nearestTextureSample(P); }\n"
+	"	vec4 sharpTextureSample(vec2 P, vec2 dx, vec2 dy) { return nearestTextureSample(P); }\n"
 #endif
 
 #define GPU_FRAGMENT_SAMPLE_SHADER(bit) \
@@ -1016,8 +1005,11 @@ GLint u_texelSizeLoc;
 	"	}\n"\
 	"	uniform int bilinearFilter;\n"\
 	"	void main() {\n"\
+	"		// the place in the texture's derivatives, first: every fragment of the pixels' quad still\n"\
+	"		// there (none discarded yet), out of any branch\n"\
+	GPU_DERIVATIVES\
 	"		meshCut();\n"\
-	"		vec4 color = (v_filter > 2.5) ? scale2xTextureSample(v_texcoord.xy) : (v_filter > 1.5) ? sharpTextureSample(v_texcoord.xy) : (v_average > 0.5) ? averagedTextureSample(v_texcoord.xy) : (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
+	"		vec4 color = (v_filter > 2.5) ? scale2xTextureSample(v_texcoord.xy) : (v_filter > 1.5) ? sharpTextureSample(v_texcoord.xy, dx, dy) : (v_average > 0.5) ? averagedTextureSample(v_texcoord.xy, dx, dy) : (v_filter > 0.5) ? filteredTextureSample(v_texcoord.xy) : (bilinearFilter > 0) ? bilinearTextureSample(v_texcoord.xy) : nearestTextureSample(v_texcoord.xy);\n"\
 	"		// not see-through, in a split drawn by its fragments' shares (a sharp 2D one): whole\n"\
 	"		if (blendKind > 0.5 && blendKind < 1.5 && (v_filter < 1.5 || v_filter > 2.5) && v_average < 0.5) color.w = 1.0;\n"\
 	"		fragColor = dither(meshShade(color));\n"\
@@ -1333,7 +1325,7 @@ ShaderID GR_Shader_Compile(const char* source, int isPsxShader)
 	glUseProgram(program);
 	glUniform1iv(glGetUniformLocation(program, "s_rgLut"), 1, &sampler);
 	glUniform1iv(glGetUniformLocation(program, "s_texture"), 1, &sampler);
-	// the far ground's copies (GR_FarFind), at a unit of their own
+	// the meshes' averaged copies (GR_FarFind), at a unit of their own
 	glUniform1i(glGetUniformLocation(program, "s_far"), 2);
 	glUseProgram(0);
 
@@ -3267,24 +3259,22 @@ void GR_UpdateVRAM()
 	g_frameCost.vramMs += GR_CostNow() - t;
 }
 
-// The far ground's averaged copies (GR_FarFind; PsyX_render.h). A polygon averaged where it is drawn
-// smaller than it is took up to 64 texels a pixel, each a fetch of VRAM, of the palette and of the colour's
-// table, one after the other: over the wider ring of ground of the draw distance, most of the frame's
-// time on the GPU (the averaged pixels many, and many thin far faces each shading its pixels' quads
-// whole). A polygon's rectangle of the texture (a tile of the ground's, mostly 32 or 64 texels a side) is
-// now copied once, through its palette, into a layer of an array texture of FAR_SIZE texels a side (a
-// rectangle of 32 has each texel twice each way; one of 20, each 3 or 4 times), and each level of the
-// layer's mipmaps made the mean of four of the level before, on the CPU from its copy of VRAM, and uploaded
-// (drawn into on the GPU, an M1's GL waited 0.2 ms each for the frames drawn from the texture; made so, 0.03
-// ms): the GPU filters those (trilinear, anisotropic), a few fetches from a small texture a pixel at any
-// distance. A texel's colour is times the share of the texels under it the console draws, and the share
-// is its alpha (premultiplied), so that undrawn texels have no part in the colour, as before. A layer is
-// made again when VRAM's words it was made from change (GR_UpdateVRAM: the sea's palette, at every step of
-// the game's), before it is next drawn
+// The meshes' averaged copies (GR_FarFind; PsyX_render.h): mipmaps of each averaged polygon's rectangle of
+// the texture (a tile of the ground's, mostly 32 or 64 texels a side, up to the page's 256), copied once,
+// through its palette, into a layer of an array texture of FAR_SIZE texels a side (a rectangle of 32 has
+// each texel twice each way; one of 20, each 3 or 4 times; one of 128, the mean of four), and each level of
+// the layer's mipmaps made the mean of four of the level before, on the CPU from its copy of VRAM, and
+// uploaded (drawn into on the GPU, an M1's GL waited 0.2 ms each for the frames drawn from the texture; made
+// so, 0.03 ms): the GPU filters those (trilinear, anisotropic), a few fetches from a small texture a pixel at
+// any distance. A texel's colour is times the share of the texels under it the console draws, and the share
+// is its alpha (premultiplied), so that undrawn texels have no part in the colour. GL_RGBA8, the one format
+// every GL (and WebGL 2) stores, filters and uploads alike: a share under 1/510 (a texel drawn of more than
+// 510 under a texel of level 5 or 6, the farthest ground's) is rounded to none, and a small share's colour,
+// divided by it, to fewer steps. A layer is made again when VRAM's words it was made from change
+// (GR_UpdateVRAM: the sea's palette, at every step of the game's), before it is next drawn
 #define FAR_SIZE		64
 #define FAR_LEVELS		7		// 64 texels a side to 1
-#define FAR_LAYERS_MOST	1024	// 44 MB of the GPU's: 64 by 64 by 8 bytes (16 bits a channel), a third more for the
-								// levels; 22 at 8 bits
+#define FAR_LAYERS_MOST	1024	// 22 MB of the GPU's: 64 by 64 by 4 bytes, a third more for the levels
 #define FAR_HASH		4096	// the slots of the table from a rectangle to its layer: four for each layer
 #define FAR_KEPT		16		// frames a layer drawn is not given to another rectangle: frames between draw a
 								// scene kept from up to a game's step before (8 at 240 a second)
@@ -3297,7 +3287,7 @@ struct FarLayer
 	bool				pending;	// to be made at the next GR_FarPrepare
 	int					tpage, clut;
 	int					x0, y0, x1, y1;	// the texels drawn (inclusive), in the page
-	int					ox, oy, sx, sy;	// the copy's: its first texel and its texels each way
+	int					ox, oy, sx, sy;	// the copy's: its first texel and its texels each way (up to 256)
 	unsigned int		sum;	// of the words of VRAM it was made from: its texels' and its palette's
 };
 
@@ -3309,87 +3299,23 @@ static int g_farPending[FAR_LAYERS_MOST];
 static int g_farPendingCount;
 static int g_farClock;			// where the search for a layer to give to a new tile goes on from
 static unsigned int g_farFrame = FAR_KEPT + 1;
-static unsigned int g_farFound, g_farLarger, g_farMissed, g_farMade;	// since the start (PsyX_Mesh_FarCounts)
+static unsigned int g_farFound, g_farMissed, g_farMade;	// since the start (PsyX_Mesh_FarCounts)
 #define FAR_UPLOAD_CHECKS	8	// batches of uploads checked for the GL's errors after the texture is made
 static int g_farUploadChecks;
 static unsigned int g_farUploadErrors;	// since the start (PsyX_Mesh_FarStorage)
 
-static int g_farBitsWanted = 16;	// PsyX_SetFarBits
-
 #if FAR_AVAILABLE
 static TextureID g_farTexture;
-static unsigned short* g_farTexels;	// a copy's levels, made on the CPU from its copy of VRAM, uploaded
-static void* g_farConverted;		// a level as uploaded, where the texture's format is not the 16 bits made
-static int g_farBits = 16;			// the texture's bits a channel: 16 or 8 (PsyX_SetFarBits)
+static unsigned short* g_farTexels;	// a copy's levels, made on the CPU from its copy of VRAM at 16 bits a channel
+static unsigned char* g_farConverted;	// a level as uploaded, 8 bits a channel, each the nearest
 
-// The copies' formats. 16 bits a channel: OpenGL's normalised GL_RGBA16; OpenGL ES 3.0 has none, so half
-// floats, which it filters and which keep the 16 bits' steps where they matter, near 0, the share of a
-// texel drawn at a level far down. 8 bits: GL_RGBA8 on both, the one format every GL stores, filters and
-// uploads alike, in half the memory; a share under 1/510 (a texel drawn of more than 510 under a texel of
-// level 5 or 6, the farthest ground's) is rounded to none, and a small share's colour, divided by it, to
-// fewer steps
-static GLenum GR_FarInternalFormat(int bits)
-{
-	if (bits == 8)
-		return GL_RGBA8;
-#if defined(RENDERER_OGLES)
-	return GL_RGBA16F;
-#else
-	return GL_RGBA16;
-#endif
-}
-
-static GLenum GR_FarType(int bits)
-{
-	if (bits == 8)
-		return GL_UNSIGNED_BYTE;
-#if defined(RENDERER_OGLES)
-	return GL_HALF_FLOAT;
-#else
-	return GL_UNSIGNED_SHORT;
-#endif
-}
-
-#if defined(RENDERER_OGLES)
-// a 16-bit normalised value (0 to 65535 for 0 to 1) as the nearest half float
-static unsigned short GR_HalfOfUnorm16(unsigned short v)
-{
-	if (v == 0)
-		return 0;
-	int e;
-	const float m = frexpf(v / 65535.0f, &e);	// the value is m times 2 to the e, m from 0.5 to 1
-	int exponent = e - 1 + 15;
-	if (exponent <= 0)	// under 2^-14: a subnormal half, in 2^-24 steps
-		return (unsigned short)lrintf(v / 65535.0f * 16777216.0f);
-	int mantissa = (int)lrintf((2.0f * m - 1.0f) * 1024.0f);
-	if (mantissa == 1024)
-	{
-		mantissa = 0;
-		exponent++;
-	}
-	return (unsigned short)((exponent << 10) | mantissa);
-}
-#endif
-
-// A level of n texels a side as the texture's format has it: 8 bits the nearest (a 16-bit value made of
-// 8 bits, 257 times them, gives them back), half floats on OpenGL ES, else as made
+// A level of n texels a side as the texture has it: 8 bits the nearest (a 16-bit value made of 8 bits,
+// 257 times them, gives them back)
 static const void* GR_FarLevelData(const unsigned short* level, int n)
 {
-	if (g_farBits == 8)
-	{
-		unsigned char* out = (unsigned char*)g_farConverted;
-		for (int i = 0; i < n * n * 4; i++)
-			out[i] = (unsigned char)((level[i] + 128u) / 257u);
-		return out;
-	}
-#if defined(RENDERER_OGLES)
-	unsigned short* out = (unsigned short*)g_farConverted;
 	for (int i = 0; i < n * n * 4; i++)
-		out[i] = GR_HalfOfUnorm16(level[i]);
-	return out;
-#else
-	return level;
-#endif
+		g_farConverted[i] = (unsigned char)((level[i] + 128u) / 257u);
+	return g_farConverted;
 }
 
 #ifndef GL_TEXTURE_MAX_ANISOTROPY
@@ -3406,30 +3332,30 @@ static const void* GR_FarLevelData(const unsigned short* level, int n)
 // never made): an incomplete texture, black on one GL, on another whatever its memory held (the likely
 // static an Android handheld showed where the ground is farthest). OpenGL 3.3 has no glTexStorage3D
 // (4.2's): each level, as before
-static bool GR_FarStorage(int layers, int bits)
+static bool GR_FarStorage(int layers)
 {
 	while (glGetError() != GL_NO_ERROR)
 		;
 #if defined(RENDERER_OGLES)
-	glTexStorage3D(GL_TEXTURE_2D_ARRAY, FAR_LEVELS, GR_FarInternalFormat(bits), FAR_SIZE, FAR_SIZE, layers);
+	glTexStorage3D(GL_TEXTURE_2D_ARRAY, FAR_LEVELS, GL_RGBA8, FAR_SIZE, FAR_SIZE, layers);
 #else
 	for (int level = 0; level < FAR_LEVELS; level++)
-		glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GR_FarInternalFormat(bits), FAR_SIZE >> level, FAR_SIZE >> level, layers, 0, GL_RGBA, GR_FarType(bits), NULL);
+		glTexImage3D(GL_TEXTURE_2D_ARRAY, level, GL_RGBA8, FAR_SIZE >> level, FAR_SIZE >> level, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 #endif
 	const GLenum error = glGetError();
 	if (error != GL_NO_ERROR)
-		eprintwarn("the far ground's copies: %d layers of %d bits refused (GL error 0x%x)\n", layers, bits, error);
+		eprintwarn("the meshes' averaged copies: %d layers refused (GL error 0x%x)\n", layers, error);
 	return error == GL_NO_ERROR;
 }
 
-// Every level of every layer of the bound texture (g_farBits) made 0, nothing drawn: a GL gives new
+// Every level of every layer of the bound texture made 0, nothing drawn: a GL gives new
 // storage whatever its memory held (a desktop's driver mostly zeros it, a phone's may not), and a copy
 // drawn before it is made, or a level a driver mishandles, is then nothing drawn, not static
 static void GR_FarZero(int layers)
 {
 	const int most = 16;	// layers of the first level a call
 	const size_t room = (size_t)FAR_SIZE * FAR_SIZE * most;	// texels
-	void* zeros = calloc(room, g_farBits == 8 ? 4 : 8);
+	void* zeros = calloc(room, 4);
 	if (!zeros)
 		return;
 	while (glGetError() != GL_NO_ERROR)
@@ -3438,12 +3364,12 @@ static void GR_FarZero(int layers)
 	{
 		const int step = (int)(room / ((size_t)n * n));
 		for (int z = 0; z < layers; z += step)
-			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, z, n, n, step < layers - z ? step : layers - z, GL_RGBA, GR_FarType(g_farBits), zeros);
+			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, z, n, n, step < layers - z ? step : layers - z, GL_RGBA, GL_UNSIGNED_BYTE, zeros);
 	}
 	free(zeros);
 	const GLenum error = glGetError();
 	if (error != GL_NO_ERROR)
-		eprintwarn("the far ground's copies: clearing them refused (GL error 0x%x)\n", error);
+		eprintwarn("the meshes' averaged copies: clearing them refused (GL error 0x%x)\n", error);
 }
 
 // The bound texture's sampling: every level, clamped, trilinear, and as many texels along the pixel's
@@ -3466,41 +3392,6 @@ static void GR_FarParameters()
 	}
 }
 
-static void GR_FarPend(int layer);
-
-// The copies' texture made again in the format wanted (PsyX_SetFarBits), as many layers, bound to its
-// unit (active): the layers keep their rectangles, each made again before it is next drawn (those drawn
-// lately at once, as VRAM written makes them). Where the GL refuses the format, the texture is kept
-static void GR_FarReformat()
-{
-	const TextureID old = g_farTexture;
-	glGenTextures(1, &g_farTexture);
-	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
-	if (!GR_FarStorage(g_farLayers, g_farBitsWanted))
-	{
-		GR_DestroyTexture(g_farTexture);
-		g_farTexture = old;
-		glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
-		eprintwarn("the far ground's copies: kept at %d bits\n", g_farBits);
-		g_farBitsWanted = g_farBits;
-		return;
-	}
-	GR_DestroyTexture(old);
-	g_farBits = g_farBitsWanted;
-	GR_FarParameters();
-	GR_FarZero(g_farLayers);
-	g_farUploadChecks = FAR_UPLOAD_CHECKS;
-	for (int l = 0; l < g_farLayers; l++)
-	{
-		FarLayer& f = g_farLayer[l];
-		if (!f.key)
-			continue;
-		f.valid = false;
-		if (f.frame + FAR_KEPT >= g_farFrame)
-			GR_FarPend(l);
-	}
-	eprintinfo("the far ground's copies made again at %d bits a channel\n", g_farBits);
-}
 #endif
 
 static void GR_FarInitialise()
@@ -3513,16 +3404,15 @@ static void GR_FarInitialise()
 	layers = layers < FAR_LAYERS_MOST ? layers : FAR_LAYERS_MOST;
 
 	// as many layers as the GL gives storage for, halved until it does (64 at least), or none: each
-	// polygon then averaged texel by texel, as it is where no copy is free
+	// polygon then drawn with the console's texel, as it is where no copy is free
 	glGenTextures(1, &g_farTexture);
 	glActiveTexture(GL_TEXTURE2);
 	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
-	g_farBits = g_farBitsWanted;
-	while (layers >= 64 && !GR_FarStorage(layers, g_farBits))
+	while (layers >= 64 && !GR_FarStorage(layers))
 		layers /= 2;
 	if (layers < 64)
 	{
-		eprintwarn("the far ground's copies: no storage, the far ground averaged texel by texel\n");
+		eprintwarn("the meshes' averaged copies: no storage, averaged polygons drawn with the nearest texel\n");
 		glActiveTexture(GL_TEXTURE0);
 		GR_DestroyTexture(g_farTexture);
 		return;
@@ -3542,7 +3432,7 @@ static void GR_FarInitialise()
 
 	// a copy's levels: 64 by 64 and the rest, four 16-bit channels a texel; and a level as uploaded
 	g_farTexels = (unsigned short*)malloc(FAR_SIZE * FAR_SIZE * 4 * sizeof(unsigned short) * 2);
-	g_farConverted = malloc(FAR_SIZE * FAR_SIZE * 4 * sizeof(unsigned short));
+	g_farConverted = (unsigned char*)malloc(FAR_SIZE * FAR_SIZE * 4);
 	if (!g_farTexels || !g_farConverted)
 	{
 		free(g_farTexels);
@@ -3555,7 +3445,7 @@ static void GR_FarInitialise()
 		g_farLayers = 0;
 		return;
 	}
-	eprintinfo("the far ground's copies: %d layers, %d bits a channel\n", g_farLayers, g_farBits);
+	eprintinfo("the meshes' averaged copies: %d layers\n", g_farLayers);
 #endif
 }
 
@@ -3647,22 +3537,19 @@ int GR_FarFind(int tpage, int clut, const unsigned char rect[4], int* size)
 	if (!g_farLayers)
 		return 0;
 
-	// the rectangle drawn, up to FAR_SIZE texels each way (a polygon's, or a picture's part of the page:
-	// PsyX_Mesh_Rect), copied whole into the layer's FAR_SIZE: a texel of a smaller one is two or more of
-	// the layer's, or one or the next as their ratio has it
+	// the rectangle drawn (a polygon's, or a picture's part of the page: PsyX_Mesh_Rect), up to the page's
+	// 256 texels each way, copied whole into the layer's FAR_SIZE: a texel of a smaller one is two or more
+	// of the layer's, or one or the next as their ratio has it; of a larger one, the mean of those under it
 	const int nx = rect[2] - rect[0] + 1, ny = rect[3] - rect[1] + 1;
-	if (nx < 1 || ny < 1 || nx > FAR_SIZE || ny > FAR_SIZE)
-	{
-		g_farLarger++;
+	if (nx < 1 || ny < 1)
 		return 0;
-	}
 	const int tile[2] = { rect[0], rect[1] }, span[2] = { nx, ny };
 
 	const int page = tpage & 0x19F;	// the page and the texels' format
 	const unsigned long long key = 1ULL | (unsigned long long)page << 1 | (unsigned long long)(clut & 0xFFFF) << 10 |
 		(unsigned long long)rect[0] << 26 | (unsigned long long)rect[1] << 34 | (unsigned long long)rect[2] << 42 |
 		(unsigned long long)rect[3] << 50;
-	*size = (nx - 1) | (ny - 1) << 6;
+	*size = (nx - 1) | (ny - 1) << 8;
 
 	const int slot = GR_FarSlot(key);
 	int layer;
@@ -3772,7 +3659,8 @@ static void GR_FarWritten(int x, int y, int w, int h)
 	}
 }
 
-// A copy's level 0 (FAR_SIZE square) from the CPU's copy of VRAM: each texel the rectangle's under it,
+// A copy's level 0 (FAR_SIZE square) from the CPU's copy of VRAM: each texel the rectangle's texels under it
+// (one, where the rectangle is FAR_SIZE or fewer that way; the mean of two to four, where it is more),
 // through its palette, its colour times whether the console draws it (not all zero), and that; then each
 // level the mean of four of the one before. The CPU's copy is VRAM as the GPU's texture has it, or newer
 // where the game has written and the upload is still to come (then the copy is made again, the same)
@@ -3782,39 +3670,62 @@ static void GR_FarMake(const FarLayer& f, unsigned short* texels)
 	const int px = (f.tpage & 15) * 64, py = ((f.tpage >> 4) & 1) * 256;
 	const int cx = (f.clut & 63) * 16, cy = (f.clut >> 6) & 511;
 	const unsigned short* clut = vram + cy * VRAM_WIDTH;
-	int across[FAR_SIZE];
-	for (int x = 0; x < FAR_SIZE; x++)
+	// each of the layer's texels' first texel of the rectangle and how many, across and down
+	int across[FAR_SIZE], acrossN[FAR_SIZE], down[FAR_SIZE], downN[FAR_SIZE];
+	for (int i = 0; i < FAR_SIZE; i++)
 	{
-		const int t = f.ox + (2 * x + 1) * f.sx / (2 * FAR_SIZE);
-		across[x] = t < f.x0 ? f.x0 : t > f.x1 ? f.x1 : t;
+		for (int k = 0; k < 2; k++)
+		{
+			const int o = k ? f.oy : f.ox, span = k ? f.sy : f.sx, lo = k ? f.y0 : f.x0, hi = k ? f.y1 : f.x1;
+			int first, n;
+			if (span <= FAR_SIZE)
+			{
+				first = o + (2 * i + 1) * span / (2 * FAR_SIZE);
+				n = 1;
+			}
+			else
+			{
+				first = o + i * span / FAR_SIZE;
+				n = o + (i + 1) * span / FAR_SIZE - first;
+			}
+			first = first < lo ? lo : first > hi ? hi : first;
+			n = first + n - 1 > hi ? hi - first + 1 : n;
+			(k ? down : across)[i] = first;
+			(k ? downN : acrossN)[i] = n < 1 ? 1 : n;
+		}
 	}
 	for (int y = 0; y < FAR_SIZE; y++)
 	{
-		int v = f.oy + (2 * y + 1) * f.sy / (2 * FAR_SIZE);
-		v = v < f.y0 ? f.y0 : v > f.y1 ? f.y1 : v;
-		const unsigned short* row = vram + ((py + v) & (VRAM_HEIGHT - 1)) * VRAM_WIDTH;
 		unsigned short* out = texels + y * FAR_SIZE * 4;
 		for (int x = 0; x < FAR_SIZE; x++, out += 4)
 		{
-			const int u = across[x];
-			unsigned short c;
-			if (format == 0)
-				c = clut[(cx + ((row[(px + (u >> 2)) & (VRAM_WIDTH - 1)] >> ((u & 3) * 4)) & 15)) & (VRAM_WIDTH - 1)];
-			else if (format == 1)
-				c = clut[(cx + ((row[(px + (u >> 1)) & (VRAM_WIDTH - 1)] >> ((u & 1) * 8)) & 255)) & (VRAM_WIDTH - 1)];
-			else
-				c = row[(px + u) & (VRAM_WIDTH - 1)];
-			if (!c)
+			unsigned int sum[3] = { 0, 0, 0 }, drawn = 0;
+			for (int v = down[y]; v < down[y] + downN[y]; v++)
 			{
-				out[0] = out[1] = out[2] = out[3] = 0;
-				continue;
+				const unsigned short* row = vram + ((py + v) & (VRAM_HEIGHT - 1)) * VRAM_WIDTH;
+				for (int u = across[x]; u < across[x] + acrossN[x]; u++)
+				{
+					unsigned short c;
+					if (format == 0)
+						c = clut[(cx + ((row[(px + (u >> 2)) & (VRAM_WIDTH - 1)] >> ((u & 3) * 4)) & 15)) & (VRAM_WIDTH - 1)];
+					else if (format == 1)
+						c = clut[(cx + ((row[(px + (u >> 1)) & (VRAM_WIDTH - 1)] >> ((u & 1) * 8)) & 255)) & (VRAM_WIDTH - 1)];
+					else
+						c = row[(px + u) & (VRAM_WIDTH - 1)];
+					if (!c)
+						continue;
+					// as the colours' table (GR_InitRG8LUT) has them: five bits each, eight in the
+					// texture (257 times, in sixteen bits)
+					sum[0] += ((c & 31) << 3) * 257;
+					sum[1] += (((c >> 5) & 31) << 3) * 257;
+					sum[2] += (((c >> 10) & 31) << 3) * 257;
+					drawn++;
+				}
 			}
-			// as the colours' table (GR_InitRG8LUT) has them: five bits each, eight in the texture (257
-			// times, in sixteen bits)
-			out[0] = (unsigned short)(((c & 31) << 3) * 257);
-			out[1] = (unsigned short)((((c >> 5) & 31) << 3) * 257);
-			out[2] = (unsigned short)((((c >> 10) & 31) << 3) * 257);
-			out[3] = 65535;
+			const unsigned int all = (unsigned int)(acrossN[x] * downN[y]);
+			for (int k = 0; k < 3; k++)
+				out[k] = (unsigned short)((sum[k] + all / 2) / all);
+			out[3] = (unsigned short)((drawn * 65535u + all / 2) / all);
 		}
 	}
 }
@@ -3822,12 +3733,6 @@ static void GR_FarMake(const FarLayer& f, unsigned short* texels)
 void GR_FarPrepare(void)
 {
 #if FAR_AVAILABLE
-	if (g_farLayers && g_farBitsWanted != g_farBits)
-	{
-		glActiveTexture(GL_TEXTURE2);
-		GR_FarReformat();
-		glActiveTexture(GL_TEXTURE0);
-	}
 	if (!g_farPendingCount)
 		return;
 
@@ -3845,7 +3750,7 @@ void GR_FarPrepare(void)
 		g_farLayer[layer].sum = GR_FarSum(g_farLayer[layer]);
 		for (int l = 0, n = FAR_SIZE; l < FAR_LEVELS; l++, n >>= 1)
 		{
-			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, layer, n, n, 1, GL_RGBA, GR_FarType(g_farBits), GR_FarLevelData(level, n));
+			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, layer, n, n, 1, GL_RGBA, GL_UNSIGNED_BYTE, GR_FarLevelData(level, n));
 			if (n == 1)
 				break;
 			// the next level, after this one in the buffer (the first goes to its second half)
@@ -3876,28 +3781,13 @@ void GR_FarPrepare(void)
 		if (error != GL_NO_ERROR)
 		{
 			g_farUploadErrors++;
-			eprintwarn("the far ground's copies: an upload refused (GL error 0x%x)\n", error);
+			eprintwarn("the meshes' averaged copies: an upload refused (GL error 0x%x)\n", error);
 		}
 	}
 	glActiveTexture(GL_TEXTURE0);
 	g_farMade += g_farPendingCount;
 	g_frameCost.farCopies += g_farPendingCount;
 	g_farPendingCount = 0;
-#endif
-}
-
-extern "C" int PsyX_SetFarBits(int bits)
-{
-	g_farBitsWanted = bits == 8 ? 8 : 16;
-	return g_farBitsWanted;
-}
-
-extern "C" int PsyX_Mesh_FarBits(void)
-{
-#if FAR_AVAILABLE
-	return g_farLayers ? g_farBits : 0;
-#else
-	return 0;
 #endif
 }
 
@@ -3908,12 +3798,10 @@ extern "C" int PsyX_Mesh_FarStorage(unsigned int* uploadErrors)
 	return g_farLayers;
 }
 
-extern "C" void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* larger, unsigned int* missed, unsigned int* made)
+extern "C" void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* missed, unsigned int* made)
 {
 	if (found)
 		*found = g_farFound;
-	if (larger)
-		*larger = g_farLarger;
 	if (missed)
 		*missed = g_farMissed;
 	if (made)

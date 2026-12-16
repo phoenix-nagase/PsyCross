@@ -317,10 +317,10 @@ typedef struct
 	unsigned int vramBytes;		/* the bytes of those */
 	unsigned int vramWrites;	/* writes to the CPU's copy of VRAM: images loaded, moved, cleared */
 	unsigned int readbacks;		/* pictures read back from the GL into the CPU's copy of VRAM */
-	unsigned int farCopies;		/* the far ground's averaged copies made (PsyX_Mesh_FarCounts): a texture
+	unsigned int farCopies;		/* the meshes' averaged copies made (PsyX_Mesh_FarCounts): a texture
 								   newly drawn, or its texels or palette written */
 	double parseMs;				/* the CPU's milliseconds: the lists turned into vertices and draws, */
-	double farMs;				/* the far ground's averaged copies made and uploaded, */
+	double farMs;				/* the meshes' averaged copies made and uploaded, */
 	double uploadMs;			/* the vertices uploaded, */
 	double drawMs;				/* the draws given the GL, */
 	double vramMs;				/* VRAM's texture uploaded, */
@@ -567,16 +567,16 @@ extern void PsyX_Mesh_SetNear(float z);
    nearest's. Polygons that are not meshes are as before */
 extern void PsyX_Mesh_SetFilter(int on);
 
-/* The meshes' textures averaged where they are drawn smaller than they are (1), or the console's
-   nearest texel there too (0, the default). A pixel of a mesh's textured polygon that covers more than
-   a texel, across or down (a far polygon, or one seen along its plane), is then the mean of the texels
-   it covers, each looked up in its palette first, taken at up to 16 places each way and 64 in all,
-   none from outside the polygon's rectangle in the texture (as PsyX_Mesh_SetFilter's); texels the
-   console does not draw (all zero) have no part in the colour, and the pixel is drawn by the share of
-   those that are drawn: a far texture of a few bright texels among undrawn ones is a faint even
-   sheen, where the nearest texel glitters from pixel to pixel and from frame to frame. A pixel no
-   larger than a texel is drawn as before. For polygons that are not see-through (without the code's
-   bit 2); needs the GPU's derivatives (OpenGL 3, OpenGL ES 3), else nothing changes */
+/* The meshes' textures mipmapped where they are drawn smaller than they are (1), or the console's
+   nearest texel there too (0, the default). Each such polygon's rectangle in the texture is copied, each
+   texel looked up in its palette first, with its mipmaps (PsyX_Mesh_FarCounts), and a pixel of the
+   polygon that covers more than a texel, across or down (a far polygon, or one seen along its plane), is
+   the GPU's filtering of those (trilinear, anisotropic where the GL has it); texels the console does not
+   draw (all zero) have no part in the colour, and the pixel is drawn by the share of those that are
+   drawn: a far texture of a few bright texels among undrawn ones is a faint even sheen, where the
+   nearest texel glitters from pixel to pixel and from frame to frame. A pixel no larger than a texel is
+   drawn as before. For polygons that are not see-through (without the code's bit 2); needs OpenGL 3 or
+   OpenGL ES 3 (array textures), else nothing changes */
 extern void PsyX_Mesh_SetAverage(int on);
 
 /* The depth test of the polygons, lines and points added to meshes from now on (until changed; it
@@ -657,29 +657,18 @@ extern void PsyX_Mesh_Rect(const unsigned char* u0v0u1v1);
    or more vertices than a scene's buffer holds). Any may be NULL */
 extern void PsyX_Mesh_Counts(unsigned int* meshes, unsigned int* polygons, unsigned int* dropped);
 
-/* Since the start, the averaged polygons (PsyX_Mesh_SetAverage) and the far ground's averaged copies:
-   the polygons given a copy (found), those whose rectangle in the texture is larger than a copy, over 64
-   texels either way (larger), and those that found no copy free (missed), both averaged texel by texel;
-   and the copies made. A copy is of a polygon's rectangle in the texture through its palette, made by the CPU
-   at 64 texels a side with its mipmaps (each texel the mean of four) and uploaded, and made again when VRAM is
-   written at its texels or its palette: the GPU's filtering of those (trilinear, anisotropic) draws the
-   polygon where it is smaller than its texture, where the mean of up to 64 texels was looked up at each
-   pixel. Any may be NULL */
-extern void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* larger, unsigned int* missed, unsigned int* made);
+/* Since the start, the averaged polygons (PsyX_Mesh_SetAverage) and their averaged copies: the polygons
+   given a copy (found) and those that found no copy free (missed), drawn with the console's texel at every
+   size; and the copies made. A copy is of a polygon's rectangle in the texture through its palette, made by
+   the CPU at 64 texels a side with its mipmaps (each texel the mean of four) and uploaded, and made again
+   when VRAM is written at its texels or its palette: the GPU's filtering of those (trilinear, anisotropic)
+   draws the polygon where it is smaller than its texture. Any may be NULL */
+extern void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* missed, unsigned int* made);
 
-/* The far ground's copies' layers the GL gave storage for (each level of each), 0 where there are none
-   (OpenGL ES 2, or no storage given), and since the start the batches of uploads to them the GL refused
-   (checked in the first batches after the texture is made; may be NULL) */
+/* The averaged copies' layers the GL gave storage for (each level of each, 8 bits a channel), 0 where there
+   are none (OpenGL ES 2, or no storage given), and since the start the batches of uploads to them the GL
+   refused (checked in the first batches after the texture is made; may be NULL) */
 extern int PsyX_Mesh_FarStorage(unsigned int* uploadErrors);
-
-/* The far ground's copies' bits a channel in the GPU's memory: 16 (the default; on OpenGL ES half floats)
-   or 8 (GL_RGBA8 on every GL, half the memory; a texel drawn of more than 510 under a texel of the copy's
-   smallest levels rounded to none). The texture is made again at the next table drawn, its copies made
-   again as they are drawn. Returns the bits set (8 or 16; anything else is 16) */
-extern int PsyX_SetFarBits(int bits);
-
-/* The far ground's copies' bits a channel now, 0 where there are none */
-extern int PsyX_Mesh_FarBits(void);
 
 /* For tests without a window: what DrawOTag would draw of an ordering table is parsed in the drawing
    environment as it is and written to the motion trace as a scene of its own; nothing is drawn */

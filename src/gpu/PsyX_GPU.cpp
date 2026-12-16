@@ -2154,7 +2154,7 @@ void DrawAllSplits()
 		Between_BatchHook();
 
 	FetchSampled(g_vertexBuffer, g_splits + 1, g_splitIndex);
-	// the far ground's averaged copies found since the last table made, from VRAM as it is now
+	// the meshes' averaged copies found since the last table made, from VRAM as it is now
 	double t = GR_CostNow();
 	GR_FarPrepare();
 	double now = GR_CostNow();
@@ -3267,7 +3267,7 @@ static int EmitMeshPolygon(P_TAG* polyTag, const Mesh& mesh, const MeshPolygon& 
 		if (rect[2] > rect[0]) rect[2]--;
 		if (rect[3] > rect[1]) rect[3]--;
 	}
-	// averaged, from the far ground's averaged copies where its texture is a tile of them (GR_FarFind)
+	// averaged, from its rectangle's averaged copy (GR_FarFind)
 	int farSize = 0;
 	const int farLayer = averaged ? GR_FarFind(m.tpage, m.clut, rect, &farSize) : 0;
 
