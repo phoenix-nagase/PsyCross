@@ -1368,6 +1368,58 @@ void GR_GenerateCommonTextures()
 #endif
 }
 
+// Poison (PsyX_SetPoison): every texture and buffer made without its contents is given a pattern of
+// bytes at once (0xA5, 0x5A, ...: in RGBA8 a purple at a third of its alpha), not what the driver left
+// there. What is drawn is then the same on every GL wherever it is right, and shows the pattern where
+// the renderer reads what it never wrote: a desktop driver mostly gives zeros, a phone's whatever the
+// memory held (docs/testing.md)
+static int g_poison;
+
+extern "C" void PsyX_SetPoison(int on)
+{
+	g_poison = on != 0;
+}
+
+extern "C" int PsyX_IsPoison(void)
+{
+	return g_poison;
+}
+
+// The pattern, n bytes (freed by the caller), or NULL
+static unsigned char* GR_PoisonBytes(size_t n)
+{
+	unsigned char* p = (unsigned char*)malloc(n);
+	for (size_t i = 0; p && i < n; i++)
+		p[i] = (i & 1) ? 0x5A : 0xA5;
+	return p;
+}
+
+// The texture bound at GL_TEXTURE_2D, level 0 of w by h texels of `bytes` each in `format`, poisoned
+static void GR_PoisonTexture2D(int w, int h, GLenum format, int bytes)
+{
+	if (!g_poison || w <= 0 || h <= 0)
+		return;
+	unsigned char* p = GR_PoisonBytes((size_t)w * h * bytes);
+	if (!p)
+		return;
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, GL_UNSIGNED_BYTE, p);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	free(p);
+}
+
+// The buffer bound at target, its first n bytes poisoned
+static void GR_PoisonBuffer(GLenum target, size_t n)
+{
+	if (!g_poison || !n)
+		return;
+	unsigned char* p = GR_PoisonBytes(n);
+	if (!p)
+		return;
+	glBufferSubData(target, 0, (GLsizeiptr)n, p);
+	free(p);
+}
+
 TextureID GR_CreateRGBATexture(int width, int height, u_char* data /*= nullptr*/)
 {
 	TextureID newTexture;
@@ -1382,6 +1434,8 @@ TextureID GR_CreateRGBATexture(int width, int height, u_char* data /*= nullptr*/
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+	if (!data)
+		GR_PoisonTexture2D(width, height, GL_RGBA, 4);
 	glBindTexture(GL_TEXTURE_2D, 0);
 
 	return newTexture;
@@ -1789,6 +1843,7 @@ static void GR_MakeScreenTarget(ScreenTarget* t)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	GR_PoisonTexture2D(width, height, GL_RGBA, 4);
 	glBindTexture(GL_TEXTURE_2D, g_lastBoundTexture == (TextureID)-1 ? 0 : g_lastBoundTexture);
 
 	glGenFramebuffers(1, &t->framebuffer);
@@ -2304,6 +2359,7 @@ static void GR_CreateDeviceObjects()
 
 			// default to VRAM size
 			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, VRAM_WIDTH, VRAM_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+			GR_PoisonTexture2D(VRAM_WIDTH, VRAM_HEIGHT, GL_RGBA, 4);
 
 			glBindTexture(GL_TEXTURE_2D, 0);
 		}
@@ -2335,6 +2391,7 @@ static void GR_CreateDeviceObjects()
 
 			// default to VRAM size
 			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, VRAM_WIDTH, VRAM_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+			GR_PoisonTexture2D(VRAM_WIDTH, VRAM_HEIGHT, GL_RGBA, 4);
 
 			glBindTexture(GL_TEXTURE_2D, 0);
 		}
@@ -2362,6 +2419,7 @@ static void GR_CreateDeviceObjects()
 
 		// set storage size
 		glTexImage2D(GL_TEXTURE_2D, 0, VRAM_INTERNAL_FORMAT, VRAM_WIDTH, VRAM_HEIGHT, 0, VRAM_FORMAT, GL_UNSIGNED_BYTE, NULL);
+		GR_PoisonTexture2D(VRAM_WIDTH, VRAM_HEIGHT, VRAM_FORMAT, 2);
 
 		glBindTexture(GL_TEXTURE_2D, 0);
 
@@ -2391,6 +2449,7 @@ static void GR_CreateDeviceObjects()
 
 			glBindBuffer(GL_ARRAY_BUFFER, g_glVertexBuffer[i]);
 			glBufferData(GL_ARRAY_BUFFER, sizeof(GrVertex) * MAX_VERTEX_BUFFER_SIZE, NULL, GL_DYNAMIC_DRAW);
+			GR_PoisonBuffer(GL_ARRAY_BUFFER, sizeof(GrVertex) * MAX_VERTEX_BUFFER_SIZE);
 		}
 
 		glBindVertexArray(0);
@@ -3075,6 +3134,7 @@ void GR_SetOffscreenState(const RECT16* offscreenRect, int enable)
 		{
 			glBindTexture(GL_TEXTURE_2D, g_offscreenRTTexture);
 			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, offscreenRect->w, offscreenRect->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+			GR_PoisonTexture2D(offscreenRect->w, offscreenRect->h, GL_RGBA, 4);
 			glBindTexture(GL_TEXTURE_2D, 0);
 		}
 
@@ -3417,11 +3477,21 @@ static bool GR_FarStorage(int layers)
 // Every level of every layer of the bound texture made 0, nothing drawn: a GL gives new
 // storage whatever its memory held (a desktop's driver mostly zeros it, a phone's may not), and a copy
 // drawn before it is made, or a level a driver mishandles, is then nothing drawn, not static
+static void GR_FarFill(int layers, int poison);
+
 static void GR_FarZero(int layers)
+{
+	// poisoned first (PsyX_SetPoison): a level or layer the zeros miss shows
+	if (g_poison)
+		GR_FarFill(layers, 1);
+	GR_FarFill(layers, 0);
+}
+
+static void GR_FarFill(int layers, int poison)
 {
 	const int most = 16;	// layers of the first level a call
 	const size_t room = (size_t)FAR_SIZE * FAR_SIZE * most;	// texels
-	void* zeros = calloc(room, 4);
+	void* zeros = poison ? GR_PoisonBytes(room * 4) : calloc(room, 4);
 	if (!zeros)
 		return;
 	while (glGetError() != GL_NO_ERROR)

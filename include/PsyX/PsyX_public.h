@@ -116,6 +116,14 @@ extern void PsyX_GetPSXWidescreenMappedViewport(struct _RECT16* rect);
 /* Waits for timer */
 extern void PsyX_WaitForTimestep(int count);
 
+/* Poison, for tests: call before PsyX_Initialise. Every texture and buffer the
+   renderer makes without its contents is filled with a pattern of bytes
+   (0xA5, 0x5A, ...) at once, not left with what the driver gave, so that a read
+   of what was never written draws the same wrong thing on every GL, not zeros
+   on one and old memory on another */
+extern void PsyX_SetPoison(int on);
+extern int PsyX_IsPoison(void);
+
 /* Virtual time, for tests: call before PsyX_Initialise. The vblanks no longer
    follow the clock: a wait for one (VSync) makes it at once, with what a
    vblank does (the CD drive's interrupts, the VSyncCallback, the sound's
