@@ -750,6 +750,14 @@ GLint u_texelSizeLoc;
 	"		vec2 size = vec2(mod(code, 256.0), floor(code / 256.0)) + vec2(1.0);\n"\
 	"		vec3 T = vec3((P - floor(v_rect.xy + 0.5)) / size, floor(v_far.x + 0.5) - 1.0);\n"\
 	"		vec4 c = textureGrad(s_far, T, dx / size, dy / size);\n"\
+	"		// A resampled base level can already differ from the nearest VRAM texel.\n"\
+	"		// Blend in premultiplied colour before testing coverage on either side.\n"\
+	"		float footprint = sqrt(max(dot(dx, dx), dot(dy, dy)));\n"\
+	"		if (v_filter < 0.5 && footprint < 2.0 && any(notEqual(mod(vec2(64.0), size), vec2(0.0)))) {\n"\
+	"			vec2 rg = samplePSX(P);\n"\
+	"			vec4 nearColor = rg.x + rg.y > 0.0 ? vec4(lut(rg).rgb, 1.0) : vec4(0.0);\n"\
+	"			c = mix(nearColor, c, smoothstep(1.0, 2.0, footprint));\n"\
+	"		}\n"\
 	"		if (c.a < 0.002) { discard; }\n"\
 	"		return vec4(c.rgb / c.a, c.a);\n"\
 	"	}\n"
