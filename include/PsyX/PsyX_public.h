@@ -296,6 +296,22 @@ extern int PsyX_SetScreenSamples(int samples);
 /* The samples a pixel of the screen's render target that was drawn last has (1 before any) */
 extern int PsyX_GetScreenSamples(void);
 
+/* The screen's resolution: its render target drawn at a share of the window's pixels each way (percent:
+   100, the default, 75, 50 or 25), never at fewer rows than the console's display has; or at the
+   console's own (0): a pixel of the target a pixel of the console's display. Shown in the window by
+   PsyX_SetScreenUpscale's filter. A smaller target costs the GPU less (it draws fewer pixels, and smooth
+   edges' samples with them). Takes effect when the target is next made, at the next frame */
+extern void PsyX_SetScreenResolution(int percent);
+
+/* How the screen's render target is shown in a window larger than it (PsyX_SetScreenResolution) */
+#define PSYX_UPSCALE_BILINEAR	0	/* the GPU's filter: soft */
+#define PSYX_UPSCALE_NEAREST	1	/* each of the target's pixels a block, uneven where the scale is not whole */
+#define PSYX_UPSCALE_SHARP	2	/* each a block, evened by blending a window's pixel at its sides */
+extern void PsyX_SetScreenUpscale(int kind);
+
+/* The size of the screen's render target drawn last, in pixels (0 before any); PsyX_GetScreenSize is the window's */
+extern void PsyX_GetScreenTargetSize(int* width, int* height);
+
 /* The GPU's time for each frame, for measuring what drawing costs: on, each scene's GL commands, from
    its start (PsyX_BeginScene) to the end of its drawing, before the swap (PsyX_EndScene), are timed
    by a timer query. Returns 1 where the GL has them (desktop GL), 0 elsewhere */
