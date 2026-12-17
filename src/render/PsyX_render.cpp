@@ -1430,6 +1430,8 @@ void PsyX_DestroyRGBATexture(unsigned int texture)
 static int g_wideView = 0;
 static int g_dither = 1;			// PsyX_SetDither
 static int g_screenSamplesWanted = 1;	// PsyX_SetScreenSamples
+static int g_screenPercent = 100;		// PsyX_SetScreenResolution; 0 the console's
+static int g_screenUpscale = PSYX_UPSCALE_SHARP;	// PsyX_SetScreenUpscale
 static int g_screenSamples = 1;		// the screen's render target's, as it was made
 
 extern "C" void PsyX_SetDither(int on)
@@ -1458,6 +1460,22 @@ extern "C" int PsyX_SetScreenSamples(int samples)
 extern "C" int PsyX_GetScreenSamples(void)
 {
 	return g_screenSamples;
+}
+
+extern "C" void PsyX_SetScreenResolution(int percent)
+{
+	g_screenPercent = percent >= 100 ? 100 : percent >= 75 ? 75 : percent >= 50 ? 50 : percent >= 25 ? 25 : 0;
+}
+
+extern "C" void PsyX_SetScreenUpscale(int kind)
+{
+	g_screenUpscale = kind == PSYX_UPSCALE_NEAREST || kind == PSYX_UPSCALE_BILINEAR ? kind : PSYX_UPSCALE_SHARP;
+}
+
+extern "C" void PsyX_GetScreenTargetSize(int* width, int* height)
+{
+	*width = g_screenTargetWidth;
+	*height = g_screenTargetHeight;
 }
 static int g_keepAspect = 0;
 
@@ -1566,6 +1584,7 @@ struct ScreenTarget
 	int width, height;		// in pixels
 	int samples;
 	int windowWidth, windowHeight;	// the window's size it was made for
+	int percent;			// the resolution it was made for (PsyX_SetScreenResolution)
 	unsigned int used;		// the scene it was last drawn in
 	GLuint framebuffer, depthStencil, color, resolveFramebuffer;
 	TextureID texture;
@@ -1584,6 +1603,8 @@ GLuint		g_glScreenResolveFramebuffer = 0;
 
 static ShaderID	g_screenShader = 0;
 static GLint	g_screenRectLoc = -1;
+static GLint	g_screenUpscaleLoc = -1;
+static GLint	g_screenScaleLoc = -1;
 static GLuint	g_glScreenVertexArray = 0;
 static GLuint	g_glScreenVertexBuffer = 0;
 
@@ -1598,8 +1619,28 @@ static const char* screen_shader = R"(
 	}
 #else
 	uniform sampler2D s_texture;
+	// the window's filter (PsyX_SetScreenUpscale): x its kind, y unused, zw the texture's size in texels;
+	// u_scale the window's pixels a texel each way, 1 or more
+	uniform vec4 u_upscale;
+	uniform vec2 u_scale;
 	void main() {
-		fragColor = vec4(texture2D(s_texture, v_uv).rgb, 1.0);
+		vec2 uv = v_uv;
+		if (u_upscale.x > 0.5) {
+			vec2 texel = uv * u_upscale.zw;
+			vec2 whole = floor(texel);
+			if (u_upscale.x < 1.5) {
+				// nearest: the texel's middle
+				texel = whole + 0.5;
+			} else {
+				// sharp: the texel's own colour but for the last window's pixel at each side, blended
+				// with the next texel's by its share (sharp bilinear)
+				vec2 off = texel - whole - 0.5;
+				vec2 inner = 0.5 - 0.5 / u_scale;
+				texel = whole + (off - clamp(off, -inner, inner)) * u_scale + 0.5;
+			}
+			uv = texel / u_upscale.zw;
+		}
+		fragColor = vec4(texture2D(s_texture, uv).rgb, 1.0);
 	}
 #endif
 )";
@@ -1614,8 +1655,19 @@ static int GR_MaxTargetSide()
 }
 
 // Draws a part of a texture (uv origin and size) over the whole viewport, with no blending, stencil,
-// depth or scissor test; the state PsyCross keeps track of is put back after
+// depth or scissor test; the state PsyCross keeps track of is put back after. Filtered by the GPU
+// (bilinear), or by an upscale's kind for a texture of texW x texH texels shown scaleX and scaleY of the
+// viewport's pixels a texel (GR_ShowScreen)
+static void GR_DrawScreenTextureFiltered(TextureID texture, float u, float v, float w, float h, int kind, int texW, int texH,
+	float scaleX, float scaleY);
+
 static void GR_DrawScreenTexture(TextureID texture, float u, float v, float w, float h)
+{
+	GR_DrawScreenTextureFiltered(texture, u, v, w, h, PSYX_UPSCALE_BILINEAR, 1, 1, 1.0f, 1.0f);
+}
+
+static void GR_DrawScreenTextureFiltered(TextureID texture, float u, float v, float w, float h, int kind, int texW, int texH,
+	float scaleX, float scaleY)
 {
 	g_screenResolved = false;
 	if (g_PreviousScissorState)
@@ -1628,6 +1680,10 @@ static void GR_DrawScreenTexture(TextureID texture, float u, float v, float w, f
 	glUseProgram(g_screenShader);
 	float rect[] = { u, v, w, h };
 	glUniform4fv(g_screenRectLoc, 1, rect);
+	const float upscale[] = { (float)kind, 0.0f, (float)texW, (float)texH };
+	const float scale[] = { scaleX < 1.0f ? 1.0f : scaleX, scaleY < 1.0f ? 1.0f : scaleY };
+	glUniform4fv(g_screenUpscaleLoc, 1, upscale);
+	glUniform2fv(g_screenScaleLoc, 1, scale);
 
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, texture);
@@ -1936,7 +1992,7 @@ static void GR_UpdateScreenTarget()
 	}
 
 	if (found && found->margin == margin && found->rows == rows && found->samples == samples &&
-		found->windowWidth == windowWidth && found->windowHeight == windowHeight)
+		found->windowWidth == windowWidth && found->windowHeight == windowHeight && found->percent == g_screenPercent)
 	{
 		found->used = g_screenScene;
 		GR_UseScreen(found);
@@ -1951,10 +2007,29 @@ static void GR_UpdateScreenTarget()
 	made.samples = samples;
 	made.windowWidth = windowWidth;
 	made.windowHeight = windowHeight;
+	made.percent = g_screenPercent;
 	made.used = g_screenScene;
 
-	// the window's pixels for the area and its room, as far as the GL's largest target allows
+	// the window's pixels for the area and its room, or a share of them each way (PsyX_SetScreenResolution),
+	// never fewer rows than the console's display and its room, the console's own being one row each
+	// (where the window has them), as far as the GL's largest target allows
 	int width = windowWidth, height = windowHeight;
+	if (g_screenPercent != 100)
+	{
+		const int consoleRows = h + 2 * rows;
+		if (g_screenPercent > 0)
+		{
+			width = (int)((long long)windowWidth * g_screenPercent / 100);
+			height = (int)((long long)windowHeight * g_screenPercent / 100);
+		}
+		if (g_screenPercent <= 0 || height < consoleRows)
+		{
+			height = consoleRows < windowHeight ? consoleRows : windowHeight;
+			width = (int)(((long long)windowWidth * height + windowHeight / 2) / windowHeight);
+		}
+		if (width < 1) width = 1;
+		if (height < 1) height = 1;
+	}
 	const int most = GR_MaxTargetSide();
 	if (width > most) { height = (int)((long long)height * most / width); width = most; }
 	if (height > most) { width = (int)((long long)width * most / height); height = most; }
@@ -1963,6 +2038,8 @@ static void GR_UpdateScreenTarget()
 	made.scaleX = (float)width / (float)(w + 2 * margin);
 	made.scaleY = (float)height / (float)(h + 2 * rows);
 	GR_MakeScreenTarget(&made);
+	if (width != windowWidth || height != windowHeight)
+		eprintf("screen: drawn at %dx%d for the window's %dx%d\n", width, height, windowWidth, windowHeight);
 
 	if (found)
 	{
@@ -2009,6 +2086,8 @@ static void GR_InitialiseScreen()
 
 	g_screenShader = GR_Shader_Compile(screen_shader, 0);
 	g_screenRectLoc = glGetUniformLocation(g_screenShader, "u_rect");
+	g_screenUpscaleLoc = glGetUniformLocation(g_screenShader, "u_upscale");
+	g_screenScaleLoc = glGetUniformLocation(g_screenShader, "u_scale");
 
 	glGenVertexArrays(1, &g_glScreenVertexArray);
 	glGenBuffers(1, &g_glScreenVertexBuffer);
@@ -2205,6 +2284,7 @@ static void GR_ShowScreen()
 		const int dw = activeDispEnv.disp.w + 2 * m;
 		const int dh = activeDispEnv.disp.h + 2 * r;
 
+		int vw = g_windowWidth, vh = g_windowHeight;
 		if (g_keepAspect)
 		{
 			const float aspect = 4.0f / 3.0f * ((float)dw / (float)activeDispEnv.disp.w) / ((float)dh / (float)activeDispEnv.disp.h);
@@ -2216,13 +2296,21 @@ static void GR_ShowScreen()
 
 			GR_ClearRect(0, 0, g_windowWidth, g_windowHeight, 0.0f, 0.0f, 0.0f, GL_COLOR_BUFFER_BIT);
 			GR_SetViewPort((g_windowWidth - ww) / 2, (g_windowHeight - wh) / 2, ww, wh);
+			vw = ww;
+			vh = wh;
 		}
 
-		GR_DrawScreenTexture(g_screenTexture,
+		// the viewport's pixels a pixel of the target, each way: 1 at the window's resolution, where any
+		// filter gives the texels as they are
+		const float scaleX = w > 0 ? (float)vw / (float)w : 1.0f;
+		const float scaleY = h > 0 ? (float)vh / (float)h : 1.0f;
+		const bool same = vw == w && vh == h;
+		GR_DrawScreenTextureFiltered(g_screenTexture,
 			(float)x / g_screenTargetWidth,
 			(float)y / g_screenTargetHeight,
 			(float)w / g_screenTargetWidth,
-			(float)h / g_screenTargetHeight);
+			(float)h / g_screenTargetHeight,
+			same ? PSYX_UPSCALE_BILINEAR : g_screenUpscale, g_screenTargetWidth, g_screenTargetHeight, scaleX, scaleY);
 
 		GR_SetViewPort(0, 0, g_windowWidth, g_windowHeight);
 	}
