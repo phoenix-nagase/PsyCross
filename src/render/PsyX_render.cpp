@@ -3803,14 +3803,26 @@ static void GR_FarPend(int layer)
 	g_farPending[g_farPendingCount++] = layer;
 }
 
-int GR_FarFind(int tpage, int clut, const unsigned char rect[4], int* size)
+int GR_FarFind(int tpage, int clut, const unsigned char drawn[4], int* size)
 {
 	if (!g_farLayers)
 		return 0;
 
 	// the rectangle drawn (a polygon's, or a picture's part of the page: PsyX_Mesh_Rect), up to the page's
 	// 256 texels each way, copied whole into the layer's FAR_SIZE: a texel of a smaller one is two or more
-	// of the layer's, or one or the next as their ratio has it; of a larger one, the mean of those under it
+	// of the layer's, or one or the next as their ratio has it; of a larger one, the mean of those under it.
+	// One a texel short of a power of two (16 or more) that way, as a quarter of a ground's faces are (63
+	// or 31 of a tile's 64 or 32 texels), with the texel past it, within the page: a power of two's texels
+	// are each a whole number of the layer's, or the mean of a whole number, so that each level's texel is
+	// the console's texels it covers and no part of the next (unfiltered, each level's nearest texel is the
+	// console's texel, as nearer, where the two meet)
+	unsigned char rect[4] = { drawn[0], drawn[1], drawn[2], drawn[3] };
+	for (int k = 0; k < 2; k++)
+	{
+		const int n = rect[k + 2] - rect[k] + 1;
+		if (n >= 15 && !(n & (n + 1)) && rect[k + 2] < 255)
+			rect[k + 2]++;
+	}
 	const int nx = rect[2] - rect[0] + 1, ny = rect[3] - rect[1] + 1;
 	if (nx < 1 || ny < 1)
 		return 0;
