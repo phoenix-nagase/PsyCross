@@ -732,13 +732,13 @@ GLint u_texelSizeLoc;
 // polygon's rectangle of the texture (v_rect) is copied through its palette into a layer of an array
 // texture with its mipmaps (GR_FarFind: v_far.x, the layer plus 1; v_far.y its size code, the texels
 // across and down the rectangle less 1, eight bits each). Where a pixel covers more than a texel either
-// way (by P's derivatives, dx and dy), the pixel is the GPU's filtering of those (trilinear, anisotropic),
-// the place in the rectangle and the pixel's extent there over the rectangle's size; where it covers a
-// texel or less, the console's own texel, the filtered or the nearest, whole. A copy's texel is its colour
-// times the share of the texels under it the console draws, and that share (premultiplied): the colour is
-// the one over the other, the fragment's share (its alpha, for BM_COVERAGE) the share. Filtered or not
-// (v_filter), the copies are blended: the nearest texel of a copy, a mean of the texels under it, would
-// step from one to the next as the ground moves (the shimmer averaging is for). A polygon given no
+// way (by P's derivatives, dx and dy), the pixel is the GPU's sampling of those (GR_FarParameters: with
+// the meshes' textures filtered trilinear and anisotropic, else the nearest texel of the levels about the
+// pixel's size), the place in the rectangle and the pixel's extent there over the rectangle's size; where
+// it covers a texel or less, the console's own texel, the filtered or the nearest, whole. A copy's texel
+// is its colour times the share of the texels under it the console draws, and that share
+// (premultiplied): the colour is the one over the other, the fragment's share (its alpha, for
+// BM_COVERAGE) the share. A polygon given no
 // layer (none free) is the console's texel at every size. The derivatives are taken by main() before
 // anything is discarded: after a fragment of the pixels' quad is, GLSL ES leaves them undefined
 #if defined(RENDERER_OGL) || (OGLES_VERSION == 3)
@@ -3421,7 +3421,7 @@ void GR_UpdateVRAM()
 // each texel twice each way; one of 20, each 3 or 4 times; one of 128, the mean of four), and each level of
 // the layer's mipmaps made the mean of four of the level before, on the CPU from its copy of VRAM, and
 // uploaded (drawn into on the GPU, an M1's GL waited 0.2 ms each for the frames drawn from the texture; made
-// so, 0.03 ms): the GPU filters those (trilinear, anisotropic), a few fetches from a small texture a pixel at
+// so, 0.03 ms): the GPU samples those (GR_FarParameters), a few fetches from a small texture a pixel at
 // any distance. A texel's colour is times the share of the texels under it the console draws, and the share
 // is its alpha (premultiplied), so that undrawn texels have no part in the colour. GL_RGBA8, the one format
 // every GL (and WebGL 2) stores, filters and uploads alike: a share under 1/510 (a texel drawn of more than
@@ -3604,24 +3604,36 @@ static void GR_FarFill(int layers, int poison)
 		eprintwarn("the meshes' averaged copies: clearing them refused (GL error 0x%x)\n", error);
 }
 
-// The bound texture's sampling: every level, clamped, trilinear, and as many texels along the pixel's
-// longer side as the GL takes (16 at most), where it has it
+static int g_farFiltered = -1;	// g_meshFilter when GR_FarParameters last gave the ring its sampling
+
+// The bound texture's sampling: every level, clamped. With the meshes' textures filtered
+// (PsyX_Mesh_SetFilter), trilinear, and as many texels along the pixel's longer side as the GL takes (16
+// at most), where it has it. Without, each level's nearest texel, the two levels about the pixel's size
+// blended (no line across the ground where one level gives way to the next), and one texel along the
+// pixel: the copies' texels square, as the console's are, only as many as fit the pixel (anisotropy with
+// the nearest texel is each GL's own to give or not)
 static void GR_FarParameters()
 {
+	static int anisotropic = -1;
+	static GLfloat most = 1.0f;
+	if (anisotropic < 0)
+	{
+		anisotropic = SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic") || SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic");
+		if (anisotropic)
+		{
+			glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &most);
+			most = most > 16.0f ? 16.0f : most < 1.0f ? 1.0f : most;
+		}
+	}
+
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, FAR_LEVELS - 1);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-
-	GLfloat anisotropy = 1.0f;
-	if (SDL_GL_ExtensionSupported("GL_EXT_texture_filter_anisotropic") || SDL_GL_ExtensionSupported("GL_ARB_texture_filter_anisotropic"))
-	{
-		glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY, &anisotropy);
-		anisotropy = anisotropy > 16.0f ? 16.0f : anisotropy < 1.0f ? 1.0f : anisotropy;
-		glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, anisotropy);
-	}
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, g_meshFilter ? GL_LINEAR : GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, g_meshFilter ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR);
+	if (anisotropic)
+		glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY, g_meshFilter ? most : 1.0f);
 }
 
 #endif
@@ -3671,6 +3683,7 @@ static void GR_FarInitialise()
 		g_farTextureCount++;
 	}
 	g_farCurrent = 0;
+	g_farFiltered = g_meshFilter;
 	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTextures[0]);
 	glActiveTexture(GL_TEXTURE0);
 	for (int i = 0; i < FAR_TEXTURES; i++)
@@ -4038,6 +4051,20 @@ void GR_FarPrepare(void)
 #if FAR_AVAILABLE
 	if (!g_farLayers)
 		return;
+
+	// the ring's sampling as the meshes' filtering is now (a setting changed since)
+	if (g_farFiltered != g_meshFilter)
+	{
+		glActiveTexture(GL_TEXTURE2);
+		for (int i = 0; i < g_farTextureCount; i++)
+		{
+			glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTextures[i]);
+			GR_FarParameters();
+		}
+		glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTextures[g_farCurrent]);
+		glActiveTexture(GL_TEXTURE0);
+		g_farFiltered = g_meshFilter;
+	}
 
 	// the layers found since the last table drawn, made on the CPU from its copy of VRAM, each level
 	// kept as uploaded
