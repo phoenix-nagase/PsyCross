@@ -2463,7 +2463,15 @@ static void GR_CreateDeviceObjects()
 
 int GR_InitialisePSX()
 {
-	SDL_memset(vram, 0, VRAM_WIDTH * VRAM_HEIGHT * sizeof(unsigned short));
+	// VRAM as the game first finds it: cleared, or poisoned (PsyX_SetPoison): the console's is not blank
+	// at power-on either, and a read of what the game never wrote there shows
+	if (g_poison)
+	{
+		for (int i = 0; i < VRAM_WIDTH * VRAM_HEIGHT; i++)
+			vram[i] = (i & 1) ? 0x5AA5 : 0x25A5;
+	}
+	else
+		SDL_memset(vram, 0, VRAM_WIDTH * VRAM_HEIGHT * sizeof(unsigned short));
 	GR_InitRG8LUT();
 	GR_CreateDeviceObjects();
 
