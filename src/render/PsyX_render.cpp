@@ -3271,10 +3271,24 @@ void GR_UpdateVRAM()
 // every GL (and WebGL 2) stores, filters and uploads alike: a share under 1/510 (a texel drawn of more than
 // 510 under a texel of level 5 or 6, the farthest ground's) is rounded to none, and a small share's colour,
 // divided by it, to fewer steps. A layer is made again when VRAM's words it was made from change
-// (GR_UpdateVRAM: the sea's palette, at every step of the game's), before it is next drawn
+// (GR_UpdateVRAM: the sea's palette, at every step of the game's), before it is next drawn.
+// A layer made is kept on the CPU (g_farShadow, its levels as uploaded), and the copies' texture is a ring
+// of FAR_TEXTURES of them, one drawn from at a time: the layers made are uploaded only into a texture
+// the GPU is done drawing from (by a fence put after the draws from it, GL 3.2's and ES 3.0's), every
+// layer made since it was last drawn from, and the frames are then drawn from it. A write into a texture
+// that frames still to be drawn read is the GL's to keep apart from them, and an Adreno 740's driver
+// (OpenGL ES 3.2 V@0676.53) lost the first such write of a batch now and then, a
+// layer's first level, with no error: the layer's texels as they were (none drawn, as made: tiles of the
+// far sea the background's colour), read back from the texture so. With all the textures still drawn
+// from, the one drawn from longest ago is waited for; with one, the GPU is waited for (no copy is
+// uploaded into a texture the GPU is still to read), as glFinish before each batch was, which had it
+// lose none
 #define FAR_SIZE		64
 #define FAR_LEVELS		7		// 64 texels a side to 1
-#define FAR_LAYERS_MOST	1024	// 22 MB of the GPU's: 64 by 64 by 4 bytes, a third more for the levels
+#define FAR_LAYERS_MOST	1024	// 22 MB a texture: 64 by 64 by 4 bytes, a third more for the levels
+#define FAR_TEXTURES	3		// the ring's, 66 MB of the GPU's (fewer where it has no room), and the CPU's
+								// 22 MB of the layers made
+#define FAR_LAYER_BYTES	((64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1) * 4)	// its levels
 #define FAR_HASH		4096	// the slots of the table from a rectangle to its layer: four for each layer
 #define FAR_KEPT		16		// frames a layer drawn is not given to another rectangle: frames between draw a
 								// scene kept from up to a game's step before (8 at 240 a second)
@@ -3289,6 +3303,7 @@ struct FarLayer
 	int					x0, y0, x1, y1;	// the texels drawn (inclusive), in the page
 	int					ox, oy, sx, sy;	// the copy's: its first texel and its texels each way (up to 256)
 	unsigned int		sum;	// of the words of VRAM it was made from: its texels' and its palette's
+	unsigned int		version;	// when it was last made (g_farVersion then); 0 never
 };
 
 static FarLayer* g_farLayer;
@@ -3305,7 +3320,58 @@ static int g_farUploadChecks;
 static unsigned int g_farUploadErrors;	// since the start (PsyX_Mesh_FarStorage)
 
 #if FAR_AVAILABLE
-static TextureID g_farTexture;
+static TextureID g_farTextures[FAR_TEXTURES];
+static int g_farTextureCount;
+static int g_farCurrent;			// the texture drawn from, bound at unit 2
+static unsigned int g_farUpTo[FAR_TEXTURES];	// each texture's layers: as made up to this version
+static unsigned int g_farVersion;	// the last layer made's
+static unsigned char* g_farShadow;	// each layer's levels as uploaded, FAR_LAYER_BYTES a layer
+static unsigned int g_farSwitches, g_farWaits;	// since the start (PsyX_Mesh_FarRing)
+
+// The fences (GL 3.2's, ES 3.0's; PsyCross's glad loads OpenGL 3.1's functions, so the window's GL is
+// asked for them): after the last draws from each texture of the ring. Without them (a GL 3.0 or 3.1
+// context), the ring is taken in turn
+#if defined(USE_GLAD)
+#ifndef GL_SYNC_GPU_COMMANDS_COMPLETE
+#define GL_SYNC_GPU_COMMANDS_COMPLETE	0x9117
+#define GL_SYNC_FLUSH_COMMANDS_BIT		0x00000001
+#define GL_ALREADY_SIGNALED				0x911A
+#define GL_TIMEOUT_EXPIRED				0x911B
+#define GL_CONDITION_SATISFIED			0x911C
+#define GL_WAIT_FAILED					0x911D
+#endif
+typedef GLsync (APIENTRYP FarFenceSyncProc)(GLenum condition, GLbitfield flags);
+typedef GLenum (APIENTRYP FarClientWaitSyncProc)(GLsync sync, GLbitfield flags, GLuint64 timeout);
+typedef void (APIENTRYP FarDeleteSyncProc)(GLsync sync);
+#else
+typedef decltype(&glFenceSync) FarFenceSyncProc;
+typedef decltype(&glClientWaitSync) FarClientWaitSyncProc;
+typedef decltype(&glDeleteSync) FarDeleteSyncProc;
+#endif
+static FarFenceSyncProc g_farFenceSync;
+static FarClientWaitSyncProc g_farClientWaitSync;
+static FarDeleteSyncProc g_farDeleteSync;
+static GLsync g_farFence[FAR_TEXTURES];
+
+static void GR_FarLoadFences()
+{
+#if defined(USE_GLAD)
+	g_farFenceSync = (FarFenceSyncProc)SDL_GL_GetProcAddress("glFenceSync");
+	g_farClientWaitSync = (FarClientWaitSyncProc)SDL_GL_GetProcAddress("glClientWaitSync");
+	g_farDeleteSync = (FarDeleteSyncProc)SDL_GL_GetProcAddress("glDeleteSync");
+	GLint major = 0, minor = 0;
+	glGetIntegerv(GL_MAJOR_VERSION, &major);
+	glGetIntegerv(GL_MINOR_VERSION, &minor);
+	if (major * 10 + minor < 32 && !SDL_GL_ExtensionSupported("GL_ARB_sync"))
+		g_farFenceSync = NULL;
+#else
+	g_farFenceSync = glFenceSync;
+	g_farClientWaitSync = glClientWaitSync;
+	g_farDeleteSync = glDeleteSync;
+#endif
+	if (!g_farFenceSync || !g_farClientWaitSync || !g_farDeleteSync)
+		g_farFenceSync = NULL;
+}
 static unsigned short* g_farTexels;	// a copy's levels, made on the CPU from its copy of VRAM at 16 bits a channel
 static unsigned char* g_farConverted;	// a level as uploaded, 8 bits a channel, each the nearest
 
@@ -3405,47 +3471,63 @@ static void GR_FarInitialise()
 
 	// as many layers as the GL gives storage for, halved until it does (64 at least), or none: each
 	// polygon then drawn with the console's texel, as it is where no copy is free
-	glGenTextures(1, &g_farTexture);
 	glActiveTexture(GL_TEXTURE2);
-	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTexture);
+	glGenTextures(1, &g_farTextures[0]);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTextures[0]);
 	while (layers >= 64 && !GR_FarStorage(layers))
 		layers /= 2;
 	if (layers < 64)
 	{
 		eprintwarn("the meshes' averaged copies: no storage, averaged polygons drawn with the nearest texel\n");
 		glActiveTexture(GL_TEXTURE0);
-		GR_DestroyTexture(g_farTexture);
+		GR_DestroyTexture(g_farTextures[0]);
+		g_farTextures[0] = 0;
 		return;
 	}
-	g_farLayer = (FarLayer*)calloc(layers, sizeof(FarLayer));
-	if (!g_farLayer)
-	{
-		glActiveTexture(GL_TEXTURE0);
-		GR_DestroyTexture(g_farTexture);
-		return;
-	}
-	g_farLayers = layers;
 	g_farUploadChecks = FAR_UPLOAD_CHECKS;
 	GR_FarParameters();
 	GR_FarZero(layers);
+	g_farTextureCount = 1;
+	// the rest of the ring with as many layers, as many as the GL gives storage for
+	while (g_farTextureCount < FAR_TEXTURES)
+	{
+		TextureID& t = g_farTextures[g_farTextureCount];
+		glGenTextures(1, &t);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, t);
+		if (!GR_FarStorage(layers))
+		{
+			GR_DestroyTexture(t);
+			t = 0;
+			break;
+		}
+		GR_FarParameters();
+		GR_FarZero(layers);
+		g_farTextureCount++;
+	}
+	g_farCurrent = 0;
+	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTextures[0]);
 	glActiveTexture(GL_TEXTURE0);
-
-	// a copy's levels: 64 by 64 and the rest, four 16-bit channels a texel; and a level as uploaded
+	for (int i = 0; i < FAR_TEXTURES; i++)
+	{
+		g_farUpTo[i] = 0;
+		g_farFence[i] = NULL;
+	}
+	g_farVersion = 0;
+	GR_FarLoadFences();
+	// the layers' table; a copy's levels: 64 by 64 and the rest, four 16-bit channels a texel; a level
+	// as uploaded; and every layer's levels as uploaded
+	g_farLayer = (FarLayer*)calloc(layers, sizeof(FarLayer));
 	g_farTexels = (unsigned short*)malloc(FAR_SIZE * FAR_SIZE * 4 * sizeof(unsigned short) * 2);
 	g_farConverted = (unsigned char*)malloc(FAR_SIZE * FAR_SIZE * 4);
-	if (!g_farTexels || !g_farConverted)
+	g_farShadow = (unsigned char*)malloc((size_t)layers * FAR_LAYER_BYTES);
+	g_farLayers = layers;
+	if (!g_farLayer || !g_farTexels || !g_farConverted || !g_farShadow)
 	{
-		free(g_farTexels);
-		g_farTexels = NULL;
-		free(g_farConverted);
-		g_farConverted = NULL;
-		GR_DestroyTexture(g_farTexture);
-		free(g_farLayer);
-		g_farLayer = NULL;
-		g_farLayers = 0;
+		GR_FarShutdown();
 		return;
 	}
-	eprintinfo("the meshes' averaged copies: %d layers\n", g_farLayers);
+	eprintinfo("the meshes' averaged copies: %d layers, %d textures%s\n", g_farLayers, g_farTextureCount,
+		g_farFenceSync ? "" : " (no fences: taken in turn)");
 #endif
 }
 
@@ -3454,7 +3536,17 @@ static void GR_FarShutdown()
 #if FAR_AVAILABLE
 	if (!g_farLayers)
 		return;
-	GR_DestroyTexture(g_farTexture);
+	// (the fences are forgotten, not deleted: a lost context's are gone with it, and a GLsync names
+	// memory the new one never had; the context's end ends them otherwise)
+	for (int i = 0; i < g_farTextureCount; i++)
+	{
+		GR_DestroyTexture(g_farTextures[i]);
+		g_farTextures[i] = 0;
+		g_farFence[i] = NULL;
+	}
+	g_farTextureCount = 0;
+	free(g_farShadow);
+	g_farShadow = NULL;
 	free(g_farTexels);
 	g_farTexels = NULL;
 	free(g_farConverted);
@@ -3730,27 +3822,70 @@ static void GR_FarMake(const FarLayer& f, unsigned short* texels)
 	}
 }
 
+#if FAR_AVAILABLE
+// The texture of the ring to upload into next: of those after the one drawn from, in turn, the first the
+// GPU is done drawing from (its fence passed, or none drawn from yet); with every one still drawn from,
+// the one drawn from longest ago, waited for. The one drawn from until now is fenced first: with one
+// texture, it is the one waited for
+static int GR_FarNextTexture()
+{
+	const int count = g_farTextureCount;
+	if (!g_farFenceSync)
+		return (g_farCurrent + 1) % count;
+	if (g_farFence[g_farCurrent])
+		g_farDeleteSync(g_farFence[g_farCurrent]);
+	g_farFence[g_farCurrent] = g_farFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	for (int k = 1; k <= count; k++)
+	{
+		const int t = (g_farCurrent + k) % count;
+		if (!g_farFence[t])
+			return t;
+		const GLenum done = g_farClientWaitSync(g_farFence[t], 0, 0);
+		if (done == GL_ALREADY_SIGNALED || done == GL_CONDITION_SATISFIED)
+		{
+			g_farDeleteSync(g_farFence[t]);
+			g_farFence[t] = NULL;
+			return t;
+		}
+	}
+	const int t = (g_farCurrent + 1) % count;
+	g_farWaits++;
+#ifdef __EMSCRIPTEN__
+	// (WebGL 2 waits for nothing: a browser's GL keeps a texture's writes apart from the frames still to
+	// be drawn from it itself)
+	const GLenum done = GL_ALREADY_SIGNALED;
+#else
+	// flushed, so that the GPU gets to it; a second at most, which a GPU that does not get there in a
+	// second has passed anyway
+	const GLenum done = g_farClientWaitSync(g_farFence[t], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+#endif
+	if (done != GL_ALREADY_SIGNALED && done != GL_CONDITION_SATISFIED)
+		eprintwarn("the meshes' averaged copies: a texture of the ring not done with (0x%x)\n", done);
+	g_farDeleteSync(g_farFence[t]);
+	g_farFence[t] = NULL;
+	return t;
+}
+#endif
+
 void GR_FarPrepare(void)
 {
 #if FAR_AVAILABLE
-	if (!g_farPendingCount)
+	if (!g_farLayers)
 		return;
 
-	// uploaded as VRAM's rectangles are: no drawing to the texture, which a GL may make wait for the
-	// frames still drawn from it
-	glActiveTexture(GL_TEXTURE2);
-	if (g_farUploadChecks > 0)
-		while (glGetError() != GL_NO_ERROR)
-			;
+	// the layers found since the last table drawn, made on the CPU from its copy of VRAM, each level
+	// kept as uploaded
 	for (int i = 0; i < g_farPendingCount; i++)
 	{
 		const int layer = g_farPending[i];
+		unsigned char* kept = g_farShadow + (size_t)layer * FAR_LAYER_BYTES;
 		unsigned short* level = g_farTexels;
 		GR_FarMake(g_farLayer[layer], level);
 		g_farLayer[layer].sum = GR_FarSum(g_farLayer[layer]);
 		for (int l = 0, n = FAR_SIZE; l < FAR_LEVELS; l++, n >>= 1)
 		{
-			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, layer, n, n, 1, GL_RGBA, GL_UNSIGNED_BYTE, GR_FarLevelData(level, n));
+			memcpy(kept, GR_FarLevelData(level, n), (size_t)n * n * 4);
+			kept += n * n * 4;
 			if (n == 1)
 				break;
 			// the next level, after this one in the buffer (the first goes to its second half)
@@ -3771,8 +3906,38 @@ void GR_FarPrepare(void)
 		}
 		g_farLayer[layer].valid = true;
 		g_farLayer[layer].pending = false;
+		g_farLayer[layer].version = ++g_farVersion;
 	}
-	// the uploads of the first batches after the texture is made checked, and an error said: not every
+	g_farMade += g_farPendingCount;
+	g_frameCost.farCopies += g_farPendingCount;
+	g_farPendingCount = 0;
+	if (g_farUpTo[g_farCurrent] == g_farVersion)
+		return;
+
+	// the table drawn from a texture of the ring the GPU is done with, given every layer made since it
+	// was last drawn from: uploaded as VRAM's rectangles are (no drawing to the texture, which a GL may
+	// make wait for the frames still drawn from it)
+	const int t = GR_FarNextTexture();
+	g_farSwitches++;
+	glActiveTexture(GL_TEXTURE2);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, g_farTextures[t]);
+	if (g_farUploadChecks > 0)
+		while (glGetError() != GL_NO_ERROR)
+			;
+	for (int layer = 0; layer < g_farLayers; layer++)
+	{
+		if (g_farLayer[layer].version <= g_farUpTo[t])
+			continue;
+		const unsigned char* kept = g_farShadow + (size_t)layer * FAR_LAYER_BYTES;
+		for (int l = 0, n = FAR_SIZE; l < FAR_LEVELS; l++, n >>= 1)
+		{
+			glTexSubImage3D(GL_TEXTURE_2D_ARRAY, l, 0, 0, layer, n, n, 1, GL_RGBA, GL_UNSIGNED_BYTE, kept);
+			kept += n * n * 4;
+		}
+	}
+	g_farUpTo[t] = g_farVersion;
+	g_farCurrent = t;
+	// the uploads of the first batches after the textures are made checked, and an error said: not every
 	// batch, as glGetError waits for the driver's own thread on some GLs (Android's)
 	if (g_farUploadChecks > 0)
 	{
@@ -3785,10 +3950,91 @@ void GR_FarPrepare(void)
 		}
 	}
 	glActiveTexture(GL_TEXTURE0);
-	g_farMade += g_farPendingCount;
-	g_frameCost.farCopies += g_farPendingCount;
-	g_farPendingCount = 0;
 #endif
+}
+
+extern "C" int PsyX_Mesh_FarRing(unsigned int* switches, unsigned int* waits)
+{
+#if FAR_AVAILABLE
+	if (switches)
+		*switches = g_farSwitches;
+	if (waits)
+		*waits = g_farWaits;
+	return g_farLayers ? g_farTextureCount : 0;
+#else
+	if (switches)
+		*switches = 0;
+	if (waits)
+		*waits = 0;
+	return 0;
+#endif
+}
+
+extern "C" void PsyX_Mesh_FarCheck(unsigned int* checked, unsigned int* differ)
+{
+	unsigned int n = 0, bad = 0;
+#if FAR_AVAILABLE
+	if (g_farLayers)
+	{
+		// each level of each layer each texture holds as it was made (made no later than the texture was
+		// last given the layers made), read back through a framebuffer of its own
+		GLuint fb = 0;
+		GLint read = 0;
+		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+		glGenFramebuffers(1, &fb);
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
+		unsigned char* got = (unsigned char*)malloc(FAR_SIZE * FAR_SIZE * 4);
+		for (int t = 0; got && t < g_farTextureCount; t++)
+		{
+			for (int layer = 0; layer < g_farLayers; layer++)
+			{
+				const FarLayer& f = g_farLayer[layer];
+				if (!f.version || f.version > g_farUpTo[t])
+					continue;
+				const unsigned char* kept = g_farShadow + (size_t)layer * FAR_LAYER_BYTES;
+				char levels[FAR_LEVELS * 24 + 1];
+				int said = 0;
+				levels[0] = 0;
+				for (int l = 0, m = FAR_SIZE; l < FAR_LEVELS; l++, m >>= 1)
+				{
+					glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, g_farTextures[t], l, layer);
+					if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+						memset(got, 0xFF, (size_t)m * m * 4);
+					else
+						glReadPixels(0, 0, m, m, GL_RGBA, GL_UNSIGNED_BYTE, got);
+					// the texels not as uploaded, and of those the ones read back none (all four bytes 0)
+					int differ = 0, none = 0;
+					for (int i = 0; i < m * m; i++)
+					{
+						if (memcmp(got + i * 4, kept + i * 4, 4))
+						{
+							differ++;
+							none += !(got[i * 4] | got[i * 4 + 1] | got[i * 4 + 2] | got[i * 4 + 3]);
+						}
+					}
+					if (differ)
+						said += snprintf(levels + said, sizeof(levels) - said, " %d (%d of %d, %d none)", l, differ, m * m, none);
+					kept += m * m * 4;
+				}
+				n++;
+				if (said)
+				{
+					bad++;
+					eprintwarn("the meshes' averaged copies: texture %d, layer %d not as uploaded at levels%s\n", t, layer, levels);
+				}
+			}
+		}
+		free(got);
+		glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, 0, 0, 0);
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+		glDeleteFramebuffers(1, &fb);
+		eprintinfo("the meshes' averaged copies: %u read back from the GPU, %u not as uploaded\n", n, bad);
+	}
+#endif
+	if (checked)
+		*checked = n;
+	if (differ)
+		*differ = bad;
 }
 
 extern "C" int PsyX_Mesh_FarStorage(unsigned int* uploadErrors)

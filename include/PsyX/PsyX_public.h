@@ -670,6 +670,17 @@ extern void PsyX_Mesh_FarCounts(unsigned int* found, unsigned int* missed, unsig
    refused (checked in the first batches after the texture is made; may be NULL) */
 extern int PsyX_Mesh_FarStorage(unsigned int* uploadErrors);
 
+/* The averaged copies' ring of textures (0 where there are no copies): the frames are drawn from one at a
+   time, and the copies made are uploaded only into one the GPU is done drawing from, which is then drawn
+   from. Since the start, the times drawing went on to the next (switches; may be NULL), and the times it
+   waited for the GPU to be done with one (every one of the ring still drawn from; may be NULL) */
+extern int PsyX_Mesh_FarRing(unsigned int* switches, unsigned int* waits);
+
+/* For tests: every copy each texture of the ring holds read back from the GPU, each level, and compared
+   with what was uploaded (checked; may be NULL), and the copies that are not the same (differ; may be NULL),
+   each said, and the counts said in the log. A GL that loses an upload has copies that differ. Slow: at the end of a run */
+extern void PsyX_Mesh_FarCheck(unsigned int* checked, unsigned int* differ);
+
 /* For tests without a window: what DrawOTag would draw of an ordering table is parsed in the drawing
    environment as it is and written to the motion trace as a scene of its own; nothing is drawn */
 extern void PsyX_Trace_OTag(void* ot);
